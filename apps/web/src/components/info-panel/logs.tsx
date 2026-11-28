@@ -5,6 +5,7 @@
 // action is a sibling button, never nested inside the jump button.
 
 import { useMemo, useState } from "react";
+import { useSettingsModal } from "@/components/settings/settings-modal-host";
 import { IconError, IconWarning } from "@spektrum/ui/icons";
 import {
   DropdownMenu,
@@ -40,6 +41,7 @@ export function Logs({
   aiEnabled,
 }: LogsProps): React.ReactElement {
   const [filter, setFilter] = useState<Filter>("all");
+  const { open: openSettings } = useSettingsModal();
 
   const filtered = useMemo(() => {
     if (filter === "warnings")
@@ -82,9 +84,13 @@ export function Logs({
           Fix all with AI
         </button>
       ) : (
-        <span className="ml-auto text-xs text-fg-tertiary">
+        <button
+          type="button"
+          onClick={() => openSettings("integrations")}
+          className="ml-auto text-xs text-fg-tertiary underline underline-offset-2 hover:text-text-editor-primary"
+        >
           Add your API key in Settings
-        </span>
+        </button>
       )}
     </div>
   );

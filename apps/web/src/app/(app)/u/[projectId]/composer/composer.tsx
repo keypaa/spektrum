@@ -35,6 +35,7 @@ import {
   type ThinkingLevel,
 } from "@spektrum/shared/ai";
 import { useOptionalPreferences } from "@/components/preferences-provider";
+import { useSettingsModal } from "@/components/settings/settings-modal-host";
 import { resolveImageCapability } from "@/lib/ai/image-capability";
 import type { ImageSupport } from "@/lib/ai/model-capabilities";
 import type { DocumentSummary } from "@/lib/documents";
@@ -104,6 +105,7 @@ export function Composer({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [level, setLevel] = useState<ThinkingLevel>("Extra high");
   const preferences = useOptionalPreferences();
+  const { open: openSettings } = useSettingsModal();
   const override =
     imageSupportOverride ?? preferences?.preferences.llm.imageSupport ?? "auto";
   const activeModel =
@@ -312,9 +314,13 @@ export function Composer({
               Review paper
             </button>
           ) : (
-            <p className="text-xs text-text-editor-tertiary">
+            <button
+              type="button"
+              onClick={() => openSettings("integrations")}
+              className="text-xs text-text-editor-tertiary underline underline-offset-2 hover:text-text-editor-primary"
+            >
               Add your API key in Settings
-            </p>
+            </button>
           )}
         </div>
       )}

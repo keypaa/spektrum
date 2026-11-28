@@ -5,7 +5,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { InfoPanel } from "./info-panel";
 import { Logs } from "./logs";
 
-afterEach(cleanup);
+const settingsState = vi.hoisted(() => ({
+  open: vi.fn(),
+  close: vi.fn(),
+}));
+
+vi.mock("@/components/settings/settings-modal-host", () => ({
+  useSettingsModal: () => settingsState,
+}));
+
+afterEach(() => {
+  settingsState.open.mockClear();
+  cleanup();
+});
 
 const diagnostics = [
   {
@@ -85,11 +97,13 @@ describe("Logs", () => {
     expect(props.onFix).toHaveBeenLastCalledWith(diagnostics);
   });
 
-  it("replaces the Fix actions with the key prompt when AI is unavailable", () => {
+  it("replaces the Fix actions with an Integrations link when AI is unavailable", async () => {
     renderLogs({ aiEnabled: false });
     expect(screen.queryByRole("button", { name: "Fix with AI" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Fix all with AI" })).toBeNull();
-    expect(screen.getByText("Add your API key in Settings")).toBeTruthy();
+    const keyPrompt = screen.getByRole("button", { name: "Add your API key in Settings" });
+    await userEvent.click(keyPrompt);
+    expect(settingsState.open).toHaveBeenCalledWith("integrations");
   });
 });
 

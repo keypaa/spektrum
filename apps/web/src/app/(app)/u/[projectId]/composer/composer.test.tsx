@@ -19,6 +19,15 @@ const pasteState = vi.hoisted(() => ({
   files: [] as UploadedRef[],
 }));
 
+const settingsState = vi.hoisted(() => ({
+  open: vi.fn(),
+  close: vi.fn(),
+}));
+
+vi.mock("@/components/settings/settings-modal-host", () => ({
+  useSettingsModal: () => settingsState,
+}));
+
 // The paste decoder is covered in image-paste.test.ts; here we only need its
 // output so the component test stays about thumbnails, removal and sending.
 vi.mock("./image-paste", () => ({
@@ -31,6 +40,7 @@ vi.mock("@/lib/upload/client", () => ({
 
 beforeEach(() => {
   pasteState.files = [];
+  settingsState.open.mockClear();
   vi.mocked(uploadBytesToR2).mockClear();
   vi.mocked(readPastedImages).mockClear();
   Object.defineProperty(URL, "createObjectURL", {
@@ -234,9 +244,11 @@ describe("Composer", () => {
     expect(screen.getByLabelText("Thinking: High")).toBeTruthy();
   });
 
-  it("disables every AI surface without a key", () => {
+  it("disables every AI surface without a key and links to Integrations", async () => {
     renderComposer({}, false);
-    expect(screen.getByText("Add your API key in Settings")).toBeTruthy();
+    const keyPrompt = screen.getByRole("button", { name: "Add your API key in Settings" });
+    await userEvent.click(keyPrompt);
+    expect(settingsState.open).toHaveBeenCalledWith("integrations");
     expect(screen.queryByText("Review paper")).toBeNull();
     expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
   });
