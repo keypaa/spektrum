@@ -134,13 +134,14 @@ CDN responses are CORS-open (`access-control-allow-origin: *`) and `HEAD`/`Range
 work. First load pays ~30 MiB for `busytex.wasm` plus on-demand package bundles;
 the build-time webpack stub does not change that runtime cost.
 
-### Known performance limitation
+### Worker reuse
 
-`compileInBrowser` currently creates a fresh worker per compile and terminates
-it in `finally` to avoid leaking ~30 MB, so each compile re-reads the WASM and
-re-initializes. That means compile time includes engine re-initialization, not
-just TeX work. The CSP fix removes the blocker; worker reuse would be a
-separate performance change.
+`compileInBrowser` keeps one shared worker (`sharedWorkerEngine`) across
+compiles. The ~30 MB WASM is loaded once; subsequent compiles only re-send
+current inputs. On a worker-level failure (`WorkerCompileError`) the shared
+worker is disposed, reset, and a single main-thread retry runs once; non-worker
+errors are not retried. `disposeSharedWorkerEngine()` tears it down. This means
+after the first compile, time is mostly TeX work, not re-initialization.
 
 ## If this breaks again
 

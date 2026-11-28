@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { compileInBrowser, createWasmEngine } from "./wasm-engine";
+import { compileInBrowser, createWasmEngine, disposeSharedWorkerEngine } from "./wasm-engine";
 import type { CompileOutcome } from "./wasm-engine";
 
 const sdk = vi.hoisted(() => ({
@@ -163,6 +163,7 @@ class BadOutcomeWorker {
 }
 
 beforeEach(() => {
+  disposeSharedWorkerEngine();
   vi.clearAllMocks();
   WorkingWorker.constructed = 0;
   WorkingWorker.terminated = 0;
@@ -236,10 +237,24 @@ describe("compileInBrowser default engine", () => {
     const outcome = await compileInBrowser(input);
 
     expect(WorkingWorker.constructed).toBe(1);
-    expect(WorkingWorker.terminated).toBe(1);
+    // Worker reuse: a successful compile does not tear the worker down.
+    expect(WorkingWorker.terminated).toBe(0);
     expect(sdk.resolveRuntime).not.toHaveBeenCalled();
     expect(sdk.compile).not.toHaveBeenCalled();
     expect(outcome).toBe(WorkingWorker.outcome);
+  });
+
+  it("reuses the worker across compiles instead of re-initializing it", async () => {
+    vi.stubGlobal("Worker", WorkingWorker);
+    WorkingWorker.outcome = null;
+
+    await compileInBrowser(input);
+    await compileInBrowser({ ...input, mainFile: "main.tex" });
+
+    expect(WorkingWorker.constructed).toBe(1);
+    expect(WorkingWorker.terminated).toBe(0);
+    expect(sdk.resolveRuntime).not.toHaveBeenCalled();
+    expect(sdk.compile).not.toHaveBeenCalled();
   });
 
   it("retries once on the main thread when the worker cannot be constructed", async () => {

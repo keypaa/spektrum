@@ -31,6 +31,8 @@ export type WasmEngineLike = {
   load(): Promise<void>;
   write(path: string, bytes: Uint8Array): Promise<void>;
   run(mainFile: string): Promise<CompileOutcome>;
+  /** Tear down reusable state (e.g. terminate a worker). Safe to call repeatedly. */
+  dispose?(): void;
 };
 
 const utf8 = new TextEncoder();
@@ -72,17 +74,27 @@ async function runWithEngine(
  * its protocol fails (e.g. no nested dedicated workers in Safari), retry once
  * through the direct main-thread adapter.
  */
+let sharedWorkerEngine: WasmEngineLike | null = null;
+
+/** Dispose the reusable shared worker, if any. */
+export function disposeSharedWorkerEngine(): void {
+  sharedWorkerEngine?.dispose?.();
+  sharedWorkerEngine = null;
+}
+
 export async function compileInBrowser(
   input: CompileInput,
   engine?: WasmEngineLike,
 ): Promise<CompileOutcome> {
   if (engine) return runWithEngine(engine, input);
   try {
-    return await runWithEngine(createWorkerEngine(), input);
+    sharedWorkerEngine ??= createWorkerEngine();
+    return await runWithEngine(sharedWorkerEngine, input);
   } catch (error) {
     // Only worker construction / protocol failures justify a main-thread
     // retry. Retrying every error would double unrelated work and hide it.
     if (!(error instanceof WorkerCompileError)) throw error;
+    disposeSharedWorkerEngine();
     return runWithEngine(createWasmEngine(), input);
   }
 }
@@ -315,16 +327,16 @@ export function createWorkerEngine(options: WasmEngineOptions = {}): WasmEngineL
     },
     async run(mainFile) {
       if (!worker) await start();
-      try {
-        const reply = await call("run", { mainFile });
-        if (!reply.ok) throw new Error(reply.error);
-        // A malformed reply is our bug, not a worker failure: do not retry.
-        if (!reply.outcome) throw new Error("WASM worker returned no outcome");
-        return reply.outcome;
-      } finally {
-        // Each compile owns a worker holding ~30 MB of WASM; never leak it.
-        terminateWorker();
-      }
+      const reply = await call("run", { mainFile });
+      if (!reply.ok) throw new Error(reply.error);
+      // A malformed reply is our bug, not a worker failure: do not retry.
+      if (!reply.outcome) throw new Error("WASM worker returned no outcome");
+      // Keep the worker (and its loaded ~30 MB WASM) for reuse. Callers
+      // dispose it explicitly on a worker-level failure.
+      return reply.outcome;
+    },
+    dispose() {
+      terminateWorker();
     },
   };
 }
