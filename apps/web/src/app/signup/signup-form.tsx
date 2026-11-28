@@ -43,13 +43,20 @@ export default function SignupForm(props: SignupFormProps) {
 
   async function onGoogle() {
     setError(null);
+    setLoading(true);
     // Google has disableImplicitSignUp: true, so this sign-up needs an
     // explicit requestSignUp; the OAuth gate still rejects unverified emails.
-    await authClient.signIn.social({
-      provider: "google",
-      requestSignUp: true,
-      callbackURL,
-    });
+    try {
+      await authClient.signIn.social({
+        provider: "google",
+        requestSignUp: true,
+        callbackURL,
+      });
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function onSubmit(e: React.FormEvent) {
@@ -64,18 +71,23 @@ export default function SignupForm(props: SignupFormProps) {
       return;
     }
     setLoading(true);
-    const { error: err } = await authClient.signUp.email({
-      name,
-      email,
-      password,
-      callbackURL,
-    });
-    setLoading(false);
-    if (err) {
-      setError(err.message ?? "Could not create your account.");
-      return;
+    try {
+      const { error: err } = await authClient.signUp.email({
+        name,
+        email,
+        password,
+        callbackURL,
+      });
+      if (err) {
+        setError(err.message ?? "Could not create your account.");
+        return;
+      }
+      router.push(callbackURL);
+    } catch {
+      setError("Something went wrong. Please try again.");
+    } finally {
+      setLoading(false);
     }
-    router.push(callbackURL);
   }
 
   return (
@@ -90,7 +102,8 @@ export default function SignupForm(props: SignupFormProps) {
         <button
           type="button"
           onClick={onGoogle}
-          className="mt-6 w-full rounded-full py-2.5 text-sm font-medium"
+          disabled={loading}
+          className="mt-6 w-full rounded-full py-2.5 text-sm font-medium disabled:opacity-60"
           style={{
             background: "var(--button-primary-bg)",
             color: "var(--button-primary-text)",

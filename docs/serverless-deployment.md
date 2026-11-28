@@ -248,12 +248,21 @@ an address with no valid invite is rejected with `invite_required`; after the
 §6 flip it succeeds as a **member** only, with no admin-promotion path. The
 provider must also return a verified email. Both public signup entry points,
 `/sign-up/email` and `/sign-in/social`, share the 3 / 15 min per-IP budget
-(§8).
+(§8). Better Auth keys rate-limit rules by **path**, not by intent: the
+`/sign-in/social` rule therefore throttles every Google sign-in through that
+endpoint, not only public sign-ups. Returning users clicking *Continue with
+Google* on `/login` and invited users redeeming an invite with Google on
+`/invite/[token]` spend from the same 3 / 15 min per-IP budget.
 
 ## 8. Quotas and abuse control
 
-Public signup is throttled per IP (3 / 15 min) and sign-in is 5 / 15 min.
-Per user: compile 6/min (burst 12) and 60/hour, AI 30/min, uploads 20/min,
+Public signup is throttled per IP (3 / 15 min) and **email** sign-in is
+5 / 15 min. The 3 / 15 min budget is keyed to the whole `/sign-in/social`
+path, so it applies to **all** social sign-ins — public sign-up on `/signup`,
+returning-user sign-in on `/login`, and invite redemption on
+`/invite/[token]` — even though only the first creates a public account. It
+is shared with `/sign-up/email` (§7). Per user: compile 6/min (burst 12) and
+60/hour, AI 30/min, uploads 20/min,
 imports 10/min. Storage is capped at **256 MiB declared per UTC day**; exceeding
 it locks the user out until midnight. Per-object ceilings are 26 MiB (import),
 30 MiB (workspace), 1 MiB (chat image) and 20 MiB (render). Every signed key is
@@ -289,5 +298,11 @@ repo; only `.env.example` and this document are committed.
 - Import processing has no cross-instance module lock; compile needs none
   because it runs in the browser.
 - `@node-rs/argon2` must be validated on a Vercel Preview build before launch.
+- The 3 / 15 min `/sign-in/social` budget is path-wide: a fourth Google
+  sign-in from the same IP within 15 minutes can be 429 whether it starts on
+  `/signup`, `/login` or `/invite/[token]`. `/signup` shows an inline
+  alert for the failure, but the existing `/login` and `/invite/[token]`
+  forms have no 429 error UI, so those attempts can fail with no inline
+  feedback.
 - No admin promotion for public signups; no Docker, no worker, no local
   persistent filesystem, no host cron.

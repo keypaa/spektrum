@@ -110,6 +110,59 @@ describe("SignupForm", () => {
     });
   });
 
+  it("disables the Google button while a social sign-in is pending", async () => {
+    let resolveSignIn!: () => void;
+    signInSocial.mockImplementationOnce(
+      () =>
+        new Promise<{ error: null }>((resolve) => {
+          resolveSignIn = () => resolve({ error: null });
+        }),
+    );
+    const user = userEvent.setup();
+    render(<SignupForm publicSignupEnabled googleEnabled />);
+
+    const button = screen.getByRole("button", { name: "Continue with Google" });
+    await user.click(button);
+    await waitFor(() => expect(button).toHaveProperty("disabled", true));
+    expect(signInSocial).toHaveBeenCalledTimes(1);
+
+    resolveSignIn();
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  });
+
+  it("shows an alert and restores the Google button when a social sign-in rejects", async () => {
+    signInSocial.mockRejectedValueOnce(new Error("network down"));
+    const user = userEvent.setup();
+    render(<SignupForm publicSignupEnabled googleEnabled />);
+
+    const button = screen.getByRole("button", { name: "Continue with Google" });
+    await user.click(button);
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Something went wrong",
+    );
+    await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  });
+
+  it("shows an alert and restores the submit button when sign-up rejects", async () => {
+    signUpEmail.mockRejectedValueOnce(new Error("network down"));
+    const user = userEvent.setup();
+    render(<SignupForm publicSignupEnabled googleEnabled={false} />);
+
+    await fillAndSubmit(user);
+
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Something went wrong",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create account" })).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it("does not render the Google button when the provider is disabled", () => {
     render(<SignupForm publicSignupEnabled googleEnabled={false} />);
     expect(
