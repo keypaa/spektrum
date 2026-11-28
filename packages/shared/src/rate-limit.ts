@@ -32,6 +32,14 @@ export const BUDGETS = {
   // after a user's daily upload byte budget has been exhausted.
   signup: { limit: 3, windowMs: 15 * 60_000 },
   storageDay: { limit: 1, windowMs: 24 * 60 * 60_000 },
+  // Collaboration/sharing abuse controls (design §5). linkRedeem covers both
+  // share-link redemption and email-invite acceptance, shareInvite covers
+  // invite creation, wsConnect is per IP, guestUpdates caps bursts per guest.
+  linkRedeem: { limit: 10, windowMs: 15 * 60_000 },
+  shareInvite: { limit: 10, windowMs: 15 * 60_000 },
+  wsConnect: { limit: 30, windowMs: 60_000 },
+  feedbackSubmit: { limit: 3, windowMs: 60 * 60_000 },
+  guestUpdates: { limit: 60, windowMs: 60_000 },
 } as const;
 
 // ioredis has many overloads with callback variants that do not fit RedisLike;
