@@ -105,13 +105,15 @@ describe("realtime API probe", () => {
   });
 
   describe("Upstash REST SSE spike", () => {
-    // Free-tier limits recorded from Upstash's official docs (checked
-    // 2026-11-28): 250 MB data, 500K commands/month, 10 GB bandwidth,
-    // 10,000 commands/sec and 10,000 concurrent connections. Exceeding the
-    // monthly command allowance returns errors rather than auto-upgrading.
-    // REST SUBSCRIBE is a long-lived SSE stream; each PUBLISH is one command,
-    // so one SSE subscriber per socket is within the connection ceiling but
-    // must be budgeted against the monthly command allowance.
+    // DOCUMENTED (not observed) Upstash free-tier limits, from the official
+    // docs (checked 2026-11-28): 250 MB data, 500K commands/month, 10 GB
+    // bandwidth, 10,000 commands/sec and 10,000 concurrent connections.
+    // These are documentation, not measurements. No credentials were available
+    // here; Task 8 MUST run the gated live spike below with real
+    // UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN to record the observed
+    // connection/command limits. REST SUBSCRIBE is a long-lived SSE stream and
+    // each PUBLISH is one command, so the documented ceilings only justify a
+    // budget, not a claimed measurement.
     it("receives a PUBLISHED message over an Upstash-shaped SSE stream", async () => {
       const subscribers = new Map<string, Set<(line: string) => void>>();
       let observedAccept: string | null = null;
@@ -184,9 +186,11 @@ describe("realtime API probe", () => {
       }
     });
 
-    // Live spike: set UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN to
-    // run against a real free-tier database, then run this focused test. It is
-    // skipped without credentials so the suite stays hermetic.
+    // Live spike (skipped here: no credentials). Task 8 must set
+    // UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN and run this focused
+    // test against a real free-tier database to record the OBSERVED
+    // connection/command limits; the documented numbers above are not a
+    // substitute for that measurement.
     it.skipIf(
       !process.env.UPSTASH_REDIS_REST_URL ||
         !process.env.UPSTASH_REDIS_REST_TOKEN,
