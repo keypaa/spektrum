@@ -12,5 +12,12 @@ export default function LoginPage() {
   const githubEnabled = Boolean(
     process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET,
   );
-  return <LoginForm googleEnabled={googleEnabled} githubEnabled={githubEnabled} />;
+  const publicSignupEnabled = process.env.ALLOW_PUBLIC_SIGNUP === "true";
+  return (
+    <LoginForm
+      publicSignupEnabled={publicSignupEnabled}
+      googleEnabled={googleEnabled}
+      githubEnabled={githubEnabled}
+    />
+  );
 }
