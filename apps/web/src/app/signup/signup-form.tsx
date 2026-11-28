@@ -41,6 +41,17 @@ export default function SignupForm(props: SignupFormProps) {
     );
   }
 
+  async function onGoogle() {
+    setError(null);
+    // Google has disableImplicitSignUp: true, so this sign-up needs an
+    // explicit requestSignUp; the OAuth gate still rejects unverified emails.
+    await authClient.signIn.social({
+      provider: "google",
+      requestSignUp: true,
+      callbackURL,
+    });
+  }
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -75,6 +86,19 @@ export default function SignupForm(props: SignupFormProps) {
       >
         Create account
       </h1>
+      {props.googleEnabled && (
+        <button
+          type="button"
+          onClick={onGoogle}
+          className="mt-6 w-full rounded-full py-2.5 text-sm font-medium"
+          style={{
+            background: "var(--button-primary-bg)",
+            color: "var(--button-primary-text)",
+          }}
+        >
+          Continue with Google
+        </button>
+      )}
       <form onSubmit={onSubmit} className="mt-6 flex flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <label htmlFor="name" className="text-sm" style={{ color: "var(--fg-secondary)" }}>

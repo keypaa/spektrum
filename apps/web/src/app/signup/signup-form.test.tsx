@@ -3,13 +3,17 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { signUpEmail, push } = vi.hoisted(() => ({
+const { signUpEmail, signInSocial, push } = vi.hoisted(() => ({
   signUpEmail: vi.fn(),
+  signInSocial: vi.fn(),
   push: vi.fn(),
 }));
 
 vi.mock("@/auth/client", () => ({
-  authClient: { signUp: { email: signUpEmail } },
+  authClient: {
+    signUp: { email: signUpEmail },
+    signIn: { social: signInSocial },
+  },
 }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
@@ -18,6 +22,7 @@ import SignupForm from "./signup-form";
 
 beforeEach(() => {
   signUpEmail.mockResolvedValue({ error: null });
+  signInSocial.mockResolvedValue({ error: null });
 });
 
 afterEach(() => {
@@ -90,6 +95,26 @@ describe("SignupForm", () => {
 
     expect((await screen.findByRole("alert")).textContent).toContain("12");
     expect(signUpEmail).not.toHaveBeenCalled();
+  });
+
+  it("starts a Google sign-up with requestSignUp and the root callback URL", async () => {
+    const user = userEvent.setup();
+    render(<SignupForm publicSignupEnabled googleEnabled />);
+
+    await user.click(screen.getByRole("button", { name: "Continue with Google" }));
+
+    expect(signInSocial).toHaveBeenCalledWith({
+      provider: "google",
+      requestSignUp: true,
+      callbackURL: "/",
+    });
+  });
+
+  it("does not render the Google button when the provider is disabled", () => {
+    render(<SignupForm publicSignupEnabled googleEnabled={false} />);
+    expect(
+      screen.queryByRole("button", { name: "Continue with Google" }),
+    ).toBeNull();
   });
 
   it("does not render the form when public signup is disabled", () => {
