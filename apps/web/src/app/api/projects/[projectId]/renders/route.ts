@@ -11,7 +11,7 @@ import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { diagnosticSchema, projectStatsSchema } from "@spektrum/shared/compile";
 import {
-  commitRenderForProject,
+  commitRenderForPrincipal,
   CommitRenderError,
   type CommitRenderBody,
 } from "@/lib/render-commit";
@@ -59,9 +59,9 @@ export async function POST(
     if (!UUID_RE.test(projectId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    await requireProjectAccess(principal, projectId, "editor");
+    const access = await requireProjectAccess(principal, projectId, "editor");
     const body: CommitRenderBody = commitRenderBodySchema.parse(await req.json());
-    return NextResponse.json(await commitRenderForProject(principal.id, projectId, body));
+    return NextResponse.json(await commitRenderForPrincipal(access, projectId, body));
   } catch (error) {
     if (error instanceof CommitRenderError) {
       return NextResponse.json(

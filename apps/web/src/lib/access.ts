@@ -137,6 +137,30 @@ function hashMatches(claim: string, live: string | null): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/**
+ * Verified claims from the request's link cookie (signature and expiry only).
+ * Callers that need a role must still use resolvePrincipal / requireProjectAccess.
+ */
+export function linkClaimsFromHeaders(requestHeaders: Headers): LinkClaims | null {
+  return verifyLinkAccess(cookieValue(requestHeaders, LINK_ACCESS_COOKIE));
+}
+
+/** True only when verified claims match this project's current token hash. */
+export function linkClaimsMatchProject(
+  claims: LinkClaims | null,
+  project: {
+    id: string;
+    generalAccess: "invited" | "link";
+    shareTokenHash: string | null;
+    deletedAt?: Date | null;
+  },
+): boolean {
+  if (!claims || claims.userId !== undefined) return false;
+  if (claims.projectId !== project.id) return false;
+  if (project.deletedAt || project.generalAccess !== "link") return false;
+  return hashMatches(claims.tokenHash, project.shareTokenHash);
+}
+
 type UserRow = { id: string; role: string; banned: boolean; banExpires: Date | null };
 
 async function loadUser(id: string): Promise<UserRow | null> {

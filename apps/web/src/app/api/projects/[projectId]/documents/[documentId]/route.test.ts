@@ -25,19 +25,20 @@ vi.mock("@/auth/session", async (io) => {
 });
 
 vi.mock("@/lib/access", async () => {
+  const RANK: Record<string, number> = { owner: 3, editor: 2, viewer: 1 };
   const { UnauthorizedError, ForbiddenError } = await import("@/auth/session");
   return {
     resolvePrincipal: async () => state.principal,
     requireProjectAccess: async (_p: unknown, projectId: string, needed: string) => {
       state.needed.push(needed);
-      if (state.denied) throw new ForbiddenError("project_access");
       if (!state.principal) throw new UnauthorizedError();
+      if ((RANK[state.role] ?? 0) < (RANK[needed] ?? 0)) throw new ForbiddenError("project_access");
       return { principal: state.principal, project: { id: projectId, ownerId: "owner-1" }, role: state.role };
     },
     requireProjectSharingAccess: async (_p: unknown, projectId: string) => {
       state.sharingChecks += 1;
       const p = state.principal;
-      if (state.denied || !p || p.kind === "guest" || !state.member) throw new ForbiddenError("sharing");
+      if (!p || p.kind === "guest" || !state.member) throw new ForbiddenError("sharing");
       return { principal: p, project: { id: projectId, ownerId: "owner-1" }, role: state.role };
     },
     isGuestPrincipal: (p: { kind: string }) => p.kind === "guest",
@@ -102,7 +103,6 @@ describe("PATCH /api/projects/:id/documents/:documentId", () => {
   it("403s a viewer member", async () => {
     state.principal = member();
     state.role = "viewer";
-    state.denied = true;
     expect((await PATCH(req(docUrl, "PATCH", body), ctxDoc())).status).toBe(403);
     expect(saveDocument).not.toHaveBeenCalled();
   });
@@ -129,7 +129,6 @@ describe("DELETE /api/projects/:id/documents/:documentId", () => {
     expect(deleteDocument).not.toHaveBeenCalled();
     state.principal = member();
     state.role = "viewer";
-    state.denied = true;
     expect((await DELETE(req(docUrl, "DELETE"), ctxDoc())).status).toBe(403);
     expect(deleteDocument).not.toHaveBeenCalled();
   });

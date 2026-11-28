@@ -3,7 +3,11 @@ import { db } from "@spektrum/db";
 import { documents, folders, projects, projectMembers } from "@spektrum/db/schema";
 import { BLANK_MAIN_TEX, EXAMPLE_MAIN_TEX } from "./templates";
 import { deleteProjectChatImages } from "./ai/chat-store";
-import type { Principal } from "./access";
+import {
+  linkClaimsMatchProject,
+  type LinkClaims,
+  type Principal,
+} from "./access";
 
 export interface ProjectRow {
   id: string;
@@ -108,6 +112,8 @@ export async function listAccessibleProjects(
 export async function getProjectAccessible(
   principal: Principal,
   projectId: string,
+  /** Verified LinkClaims from the request cookie; required for guests. */
+  claims: LinkClaims | null = null,
 ): Promise<AccessibleProject | null> {
   const [row] = await db
     .select(projectColumns)
@@ -117,11 +123,9 @@ export async function getProjectAccessible(
   if (!row) return null;
 
   if (principal.kind === "guest") {
-    if (
-      principal.projectId !== projectId ||
-      row.generalAccess !== "link" ||
-      !row.shareTokenHash
-    ) {
+    // Trust only claims verified by the access layer: a rotated share token
+    // must stop working even if a stale principal was resolved earlier.
+    if (principal.projectId !== projectId || !linkClaimsMatchProject(claims, row)) {
       return null;
     }
   } else if (row.ownerId !== principal.id) {

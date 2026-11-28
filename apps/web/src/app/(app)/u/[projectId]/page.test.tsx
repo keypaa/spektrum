@@ -5,9 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
 const PROJECT_ID = "00000000-0000-4000-8000-000000000000";
+const RANK: Record<string, number> = { owner: 3, editor: 2, viewer: 1 };
 const state = vi.hoisted(() => ({
   principal: null as null | Record<string, unknown>,
-  denied: false,
+  role: "editor" as string,
+  claims: null as null | { projectId: string; tokenHash: string; exp: number },
+  projectClaims: [] as Array<unknown>,
   needed: [] as string[],
   redirects: [] as string[],
   keyStatusCalls: [] as string[],
@@ -28,11 +31,12 @@ vi.mock("@/lib/access", async () => {
   const { UnauthorizedError, ForbiddenError } = await import("@/auth/session");
   return {
     resolvePrincipal: async () => state.principal,
-    requireProjectAccess: async (_p: unknown, _id: string, needed: string) => {
+    linkClaimsFromHeaders: () => state.claims,
+    requireProjectAccess: async (principal: unknown, _id: string, needed: string) => {
       state.needed.push(needed);
-      if (state.denied) throw new ForbiddenError("project_access");
-      if (!state.principal) throw new UnauthorizedError();
-      return { principal: state.principal, project: { id: PROJECT_ID, ownerId: "owner-1" }, role: "editor" };
+      if (!principal) throw new UnauthorizedError();
+      if ((RANK[state.role] ?? 0) < (RANK[needed] ?? 0)) throw new ForbiddenError("project_access");
+      return { principal, project: { id: PROJECT_ID, ownerId: "owner-1" }, role: state.role };
     },
     requireProjectSharingAccess: async () => { throw new ForbiddenError("sharing"); },
     isGuestPrincipal: (principal: { kind: string }) => principal.kind === "guest",
@@ -40,9 +44,12 @@ vi.mock("@/lib/access", async () => {
 });
 
 vi.mock("@/lib/projects", () => ({
-  getProjectAccessible: vi.fn(async () => ({
-    id: PROJECT_ID, name: "Shared Project", mainDocumentId: "doc-1", generalAccess: "link",
-  })),
+  getProjectAccessible: vi.fn(async (_principal: unknown, _projectId: string, claims: unknown) => {
+    state.projectClaims.push(claims);
+    return {
+      id: PROJECT_ID, name: "Shared Project", mainDocumentId: "doc-1", generalAccess: "link",
+    };
+  }),
   listAccessibleProjects: vi.fn(async () => [{ id: PROJECT_ID, name: "Shared Project" }]),
 }));
 
@@ -86,6 +93,7 @@ vi.mock("./editor-client", () => ({
 
 import EditorPage from "./page";
 import { listDocumentRecords } from "@/lib/documents";
+import { getProjectAccessible } from "@/lib/projects";
 
 const page = () => EditorPage({
   params: Promise.resolve({ projectId: PROJECT_ID }),
@@ -95,7 +103,9 @@ const page = () => EditorPage({
 beforeEach(() => {
   vi.clearAllMocks();
   state.principal = { kind: "guest", id: "guest-abc", projectId: PROJECT_ID, displayName: "Guest ABCD", colour: "#e0567b" };
-  state.denied = false;
+  state.role = "editor";
+  state.claims = { projectId: PROJECT_ID, tokenHash: "hash", exp: Math.floor(Date.now() / 1000) + 3600 };
+  state.projectClaims = [];
   state.needed = [];
   state.redirects = [];
   state.keyStatusCalls = [];
@@ -111,6 +121,7 @@ describe("EditorPage", () => {
     expect(markup).toContain('data-content="hello"');
     expect(markup).toContain('data-ai="false"');
     expect(state.needed).toEqual(["viewer"]);
+    expect(getProjectAccessible).toHaveBeenCalledWith(expect.anything(), PROJECT_ID, state.claims);
     expect(listDocumentRecords).toHaveBeenCalledWith(PROJECT_ID);
     expect(state.keyStatusCalls).toEqual([]);
     expect(state.dbSelectCalls).toBe(0);
@@ -132,7 +143,7 @@ describe("EditorPage", () => {
   });
 
   it("forbidden principal does not see the editor", async () => {
-    state.denied = true;
+    state.role = "none";
     await expect(page()).rejects.toThrow("NOT_FOUND");
   });
 });

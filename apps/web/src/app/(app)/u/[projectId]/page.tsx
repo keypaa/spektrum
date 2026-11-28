@@ -7,7 +7,12 @@ import { users } from "@spektrum/db/schema";
 import { ForbiddenError, UnauthorizedError } from "@/auth/session";
 import { getLlmKeyStatus } from "@/auth/llm-key";
 import { loadWebEnv } from "@spektrum/shared/env";
-import { isGuestPrincipal, requireProjectAccess, resolvePrincipal } from "@/lib/access";
+import {
+  isGuestPrincipal,
+  linkClaimsFromHeaders,
+  requireProjectAccess,
+  resolvePrincipal,
+} from "@/lib/access";
 import { getProjectAccessible, listAccessibleProjects } from "@/lib/projects";
 import {
   getDocumentByIdForProject,
@@ -24,7 +29,9 @@ export default async function EditorPage({
   params: Promise<{ projectId: string }>;
   searchParams: Promise<{ p?: string }>;
 }): Promise<ReactElement> {
-  const principal = await resolvePrincipal(await headers());
+  const requestHeaders = await headers();
+  const principal = await resolvePrincipal(requestHeaders);
+  const claims = linkClaimsFromHeaders(requestHeaders);
   const { projectId } = await params;
   const { p } = await searchParams;
 
@@ -38,7 +45,7 @@ export default async function EditorPage({
   }
   void role;
 
-  const project = await getProjectAccessible(principal!, projectId);
+  const project = await getProjectAccessible(principal!, projectId, claims);
   if (!project) notFound();
 
   const documents = await listDocumentRecords(projectId);

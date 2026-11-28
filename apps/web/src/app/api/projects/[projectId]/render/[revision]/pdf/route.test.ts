@@ -22,13 +22,14 @@ vi.mock("@/auth/session", async (io) => {
 });
 
 vi.mock("@/lib/access", async () => {
+  const RANK: Record<string, number> = { owner: 3, editor: 2, viewer: 1 };
   const { UnauthorizedError, ForbiddenError } = await import("@/auth/session");
   return {
     resolvePrincipal: async () => state.principal,
     requireProjectAccess: async (_p: unknown, projectId: string, needed: string) => {
       state.needed.push(needed);
-      if (state.denied) throw new ForbiddenError("project_access");
       if (!state.principal) throw new UnauthorizedError();
+      if ((RANK[state.role] ?? 0) < (RANK[needed] ?? 0)) throw new ForbiddenError("project_access");
       return { principal: state.principal, project: { id: projectId, ownerId: "owner-1" }, role: state.role };
     },
     requireProjectSharingAccess: async (_p: unknown, _projectId: string) => {
@@ -93,7 +94,7 @@ describe("GET /render/:revision/pdf", () => {
     state.principal = null;
     expect((await GET(req(url), ctxRevision())).status).toBe(401);
     state.principal = guest();
-    state.denied = true;
+    state.role = "none";
     expect((await GET(req(url), ctxRevision())).status).toBe(403);
   });
 });

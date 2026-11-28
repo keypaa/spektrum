@@ -7,12 +7,12 @@
 // to the same user and is of the `render` kind. Only then do we read the
 // objects, so a foreign key can never make us persist a sibling artefact.
 
-import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@spektrum/db";
-import { pdfRenders, projects } from "@spektrum/db/schema";
+import { pdfRenders } from "@spektrum/db/schema";
 import { getObject, StorageError } from "@spektrum/storage";
 import type { Diagnostic, ProjectStats } from "@spektrum/shared/compile";
 import { getProject } from "./projects";
+import type { ProjectAccess } from "./access";
 import { MAX_UPLOAD_BYTES } from "./upload/quotas";
 import { assertScopedKey } from "./upload/scoped-key";
 
@@ -48,21 +48,18 @@ export async function commitRender(
 }
 
 /**
- * Principal-aware variant: the access layer checked the role, so this only
- * needs an active project row and keys scoped to the visitor's own id.
+ * Stable principal-aware entry point. The access layer has already verified
+ * the role on this exact project; render artefacts are scoped to the project
+ * owner (Task 10's project-scoped signing route mints those keys), not to the
+ * link visitor's own id.
  */
-export async function commitRenderForProject(
-  principalId: string,
+export async function commitRenderForPrincipal(
+  access: ProjectAccess,
   projectId: string,
   body: CommitRenderBody,
 ): Promise<{ revision: string }> {
-  const [project] = await db
-    .select({ id: projects.id })
-    .from(projects)
-    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
-    .limit(1);
-  if (!project) throw new CommitRenderError("not_found");
-  return persistRender(principalId, projectId, body);
+  if (access.project.id !== projectId) throw new CommitRenderError("not_found");
+  return persistRender(access.project.ownerId, projectId, body);
 }
 
 async function persistRender(

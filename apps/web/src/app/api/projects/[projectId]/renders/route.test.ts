@@ -6,19 +6,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 import type { CommitRenderBody, CommitRenderErrorCode } from "@/lib/render-commit";
+import type { ProjectAccess } from "@/lib/access";
 
 const PROJECT_ID = "00000000-0000-4000-8000-000000000000";
 const PDF_KEY = "u/u1/render/11111111-1111-4000-8000-000000000000.pdf";
+const RANK: Record<string, number> = { owner: 3, editor: 2, viewer: 1 };
 
 const state = vi.hoisted(() => ({
   user: null as null | { id: string; email: string; role: string },
   principal: null as null | { kind: "user"; id: string; role: string } | { kind: "guest"; id: string; projectId: string; displayName: string; colour: string },
+  role: "editor" as string,
   error: null as CommitRenderErrorCode | null,
-  denied: false,
   needed: [] as string[],
   requireUserCalls: 0,
   resolvePrincipalCalls: 0,
-  calls: [] as Array<{ fn: string; userId: string; projectId: string; body: CommitRenderBody }>,
+  calls: [] as Array<{ fn: string; access: ProjectAccess; projectId: string; body: CommitRenderBody }>,
 }));
 
 const guest = () => ({ kind: "guest" as const, id: "guest-abc", projectId: PROJECT_ID, displayName: "Guest ABCD", colour: "#e0567b" });
@@ -42,28 +44,37 @@ vi.mock("@/lib/access", async () => {
       state.resolvePrincipalCalls += 1;
       return state.principal;
     },
-    requireProjectAccess: async (_p: unknown, projectId: string, needed: string) => {
+    requireProjectAccess: async (principal: unknown, projectId: string, needed: string) => {
       state.needed.push(needed);
-      if (state.denied) throw new ForbiddenError("project_access");
-      if (!state.principal) throw new UnauthorizedError();
-      return { principal: state.principal, project: { id: projectId, ownerId: "owner-1" }, role: "editor" };
+      if (!principal) throw new UnauthorizedError();
+      if ((RANK[state.role] ?? 0) < (RANK[needed] ?? 0)) throw new ForbiddenError("project_access");
+      return {
+        principal,
+        project: { id: projectId, ownerId: "owner-1" },
+        role: state.role as ProjectAccess["role"],
+      };
     },
   };
 });
 
 vi.mock("@/lib/render-commit", async (io) => {
   const actual = await io<typeof import("@/lib/render-commit")>();
-  const commit = async (fn: string, userId: string, projectId: string, body: CommitRenderBody) => {
-    state.calls.push({ fn, userId, projectId, body });
+  const commit = async (fn: string, access: ProjectAccess, projectId: string, body: CommitRenderBody) => {
+    state.calls.push({ fn, access, projectId, body });
     if (state.error) throw new actual.CommitRenderError(state.error);
     return { revision: body.revision };
   };
   return {
     ...actual,
     commitRender: async (userId: string, projectId: string, body: CommitRenderBody) =>
-      commit("commitRender", userId, projectId, body),
-    commitRenderForProject: async (userId: string, projectId: string, body: CommitRenderBody) =>
-      commit("commitRenderForProject", userId, projectId, body),
+      commit(
+        "commitRender",
+        { principal: { kind: "user", id: userId, role: "owner" }, project: { id: projectId, ownerId: userId }, role: "owner" },
+        projectId,
+        body,
+      ),
+    commitRenderForPrincipal: async (access: ProjectAccess, projectId: string, body: CommitRenderBody) =>
+      commit("commitRenderForPrincipal", access, projectId, body),
   };
 });
 
@@ -101,8 +112,8 @@ const ctx = (projectId = PROJECT_ID) =>
 beforeEach(() => {
   state.user = { id: "u1", email: "u@x", role: "owner" };
   state.principal = null;
+  state.role = "editor";
   state.error = null;
-  state.denied = false;
   state.needed = [];
   state.requireUserCalls = 0;
   state.resolvePrincipalCalls = 0;
@@ -112,6 +123,7 @@ beforeEach(() => {
 function registered() {
   state.user = { id: "u1", email: "u@x", role: "owner" };
   state.principal = { kind: "user", id: "u1", role: "owner" };
+  state.role = "owner";
 }
 
 describe("POST /api/projects/:projectId/renders", () => {
@@ -134,26 +146,37 @@ describe("POST /api/projects/:projectId/renders", () => {
     expect(state.resolvePrincipalCalls).toBe(0);
     expect(state.needed).toEqual(["editor"]);
     expect(state.calls).toEqual([
-      { fn: "commitRenderForProject", userId: "u1", projectId: PROJECT_ID, body: validBody },
+      {
+        fn: "commitRenderForPrincipal",
+        access: { principal: { kind: "user", id: "u1", role: "owner" }, project: { id: PROJECT_ID, ownerId: "owner-1" }, role: "owner" },
+        projectId: PROJECT_ID,
+        body: validBody,
+      },
     ]);
   });
 
-  it("falls back to resolvePrincipal for a guest and commits as that guest", async () => {
+  it("falls back to resolvePrincipal for a guest and commits with verified owner access", async () => {
     state.user = null;
     state.principal = guest();
+    state.role = "editor";
     const res = await POST(req(), ctx());
     expect(res.status).toBe(200);
     expect(state.requireUserCalls).toBeGreaterThan(0);
     expect(state.resolvePrincipalCalls).toBeGreaterThan(0);
     expect(state.needed).toEqual(["editor"]);
     expect(state.calls).toEqual([
-      { fn: "commitRenderForProject", userId: guest().id, projectId: PROJECT_ID, body: validBody },
+      {
+        fn: "commitRenderForPrincipal",
+        access: { principal: guest(), project: { id: PROJECT_ID, ownerId: "owner-1" }, role: "editor" },
+        projectId: PROJECT_ID,
+        body: validBody,
+      },
     ]);
   });
 
-  it("403s a viewer principal", async () => {
+  it("403s a viewer principal even with denied=false (rank check)", async () => {
     registered();
-    state.denied = true;
+    state.role = "viewer";
     expect((await POST(req(), ctx())).status).toBe(403);
     expect(state.calls).toEqual([]);
   });

@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
 import { documents, folders, projects, projectMembers, users } from "@spektrum/db/schema";
 import { BLANK_MAIN_TEX, EXAMPLE_MAIN_TEX } from "./templates";
+import type { LinkClaims } from "./access";
 import {
   createFolder,
   createProject,
@@ -306,6 +307,12 @@ describe("createFolder and projectName", () => {
   });
 });
 
+const linkClaims = (projectId: string, tokenHash: string): LinkClaims => ({
+  projectId,
+  tokenHash,
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
+
 describe("principal-aware access", () => {
   it("lists owned projects without a Shared marker and member projects with one", async () => {
     const ownerId = await makeOwner();
@@ -340,13 +347,39 @@ describe("principal-aware access", () => {
 
     const guest = await getProjectAccessible(
       { kind: "guest", id: "guest-1", projectId, displayName: "Guest", colour: "#fff" }, projectId,
+      linkClaims(projectId, "hash"),
     );
     expect(guest?.generalAccess).toBe("link");
 
     const otherGuest = await getProjectAccessible(
       { kind: "guest", id: "guest-2", projectId: crypto.randomUUID(), displayName: "Guest", colour: "#fff" }, projectId,
+      linkClaims(projectId, "hash"),
     );
     expect(otherGuest).toBeNull();
+  });
+
+  it("a guest needs verified claims matching the live token hash", async () => {
+    const ownerId = await makeOwner();
+    const projectId = await createProject(ownerId, "Rotating").then((p) => p.id);
+    await db
+      .update(projects)
+      .set({ generalAccess: "link", shareTokenHash: "old-hash" })
+      .where(eq(projects.id, projectId));
+    const guest = { kind: "guest" as const, id: "guest-1", projectId, displayName: "Guest", colour: "#fff" };
+    const oldClaims = linkClaims(projectId, "old-hash");
+
+    expect((await getProjectAccessible(guest, projectId, oldClaims))?.generalAccess).toBe("link");
+    expect(await getProjectAccessible(guest, projectId)).toBeNull();
+    expect(await getProjectAccessible(guest, projectId, { ...oldClaims, tokenHash: "new-hash" })).toBeNull();
+    expect(await getProjectAccessible(guest, projectId, { ...oldClaims, projectId: crypto.randomUUID() })).toBeNull();
+    expect(await getProjectAccessible(guest, projectId, { ...oldClaims, userId: "u1" })).toBeNull();
+
+    await db
+      .update(projects)
+      .set({ shareTokenHash: "new-hash" })
+      .where(eq(projects.id, projectId));
+    expect(await getProjectAccessible(guest, projectId, oldClaims)).toBeNull();
+    expect((await getProjectAccessible(guest, projectId, linkClaims(projectId, "new-hash")))?.generalAccess).toBe("link");
   });
 
   it("keeps listProjects as the owner-only wrapper", async () => {
