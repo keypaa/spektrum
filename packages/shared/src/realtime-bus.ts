@@ -4,13 +4,13 @@
 //   * Vercel: Upstash REST PUBLISH + SSE SUBSCRIBE. Functions cannot hold a
 //     socket, so each subscriber streams <rest-url>/subscribe/<channel> with
 //     Accept: text/event-stream and aborts the stream when it unsubscribes.
-// Payloads are JSON on the wire; Yjs updates are binary encoded as base64 by
-// the caller before they reach this bus.
+// Payloads are strings and passed verbatim: JSON / Yjs-base64 encoding is
+// owned by the caller, never by this bus.
 import Redis from "ioredis";
 import { getRedis, type RedisLike } from "./rate-limit";
 import { createRestRedis, type RedisRestFetch } from "./rate-limit-rest";
 
-type Handler = (payload: unknown) => void;
+type Handler = (payload: string) => void;
 
 /** The minimal ioredis pub/sub surface we need (also the test fake's shape). */
 export interface TcpSubscriber {
@@ -21,9 +21,10 @@ export interface TcpSubscriber {
 }
 
 export interface RealtimeBus {
-  publish(channel: string, payload: unknown): Promise<void>;
+  /** The payload is sent on the wire exactly as given — no codec in the bus. */
+  publish(channel: string, payload: string): Promise<void>;
   /** Subscribe returns an idempotent unsubscribe function. */
-  subscribe<T = unknown>(channel: string, handler: (payload: T) => void): () => void;
+  subscribe(channel: string, handler: (payload: string) => void): () => void;
 }
 
 export interface RealtimeBusOptions {
@@ -37,14 +38,6 @@ export interface RealtimeBusOptions {
   restToken?: string;
   /** Override HTTP for both REST PUBLISH and the SSE subscription. */
   fetch?: RedisRestFetch;
-}
-
-function decodePayload(message: string): unknown {
-  try {
-    return JSON.parse(message) as unknown;
-  } catch {
-    return message;
-  }
 }
 
 function sseMessage(frame: string, channel: string): string | null {
@@ -86,8 +79,16 @@ export function createRealtimeBus(options: RealtimeBusOptions = {}): RealtimeBus
   function dispatch(channel: string, message: string): void {
     const set = handlers.get(channel);
     if (!set) return;
-    const payload = decodePayload(message);
-    for (const handler of [...set]) handler(payload);
+    // One bad consumer must not tear down a shared SSE stream or throw inside
+    // an ioredis EventEmitter: isolate every handler invocation.
+    for (const handler of [...set]) {
+      try {
+        handler(message);
+      } catch {
+        // Deliberately swallowed — the bus is best effort and other
+        // subscribers (and the transport) must keep working.
+      }
+    }
   }
 
   async function ensureTcp(): Promise<TcpSubscriber> {
@@ -97,7 +98,14 @@ export function createRealtimeBus(options: RealtimeBusOptions = {}): RealtimeBus
         (new Redis(process.env.REDIS_URL ?? "", {
           maxRetriesPerRequest: 2,
         }) as unknown as TcpSubscriber);
-      tcpClient.on("message", (channel, message) => dispatch(channel, message));
+      tcpClient.on("message", (channel, message) => {
+        try {
+          dispatch(channel, message);
+        } catch {
+          // Defensive: dispatch already isolates handlers; never let a
+          // listener error escape into ioredis's EventEmitter.
+        }
+      });
     }
     return tcpClient;
   }
@@ -136,12 +144,12 @@ export function createRealtimeBus(options: RealtimeBusOptions = {}): RealtimeBus
 
   return {
     async publish(channel, payload) {
-      await pub().publish(channel, JSON.stringify(payload));
+      await pub().publish(channel, payload);
     },
 
-    subscribe<T>(channel: string, handler: (payload: T) => void): () => void {
+    subscribe(channel: string, handler: (payload: string) => void): () => void {
       const set = handlers.get(channel) ?? new Set<Handler>();
-      const wrapped = handler as Handler;
+      const wrapped = handler;
       const first = set.size === 0;
       set.add(wrapped);
       handlers.set(channel, set);
