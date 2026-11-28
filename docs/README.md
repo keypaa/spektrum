@@ -13,6 +13,7 @@ without becoming a wall of text.
 | [Troubleshooting](troubleshooting.md) | something looks stuck: rate limits, stale statuses, missing keys, PDF issues |
 | [Serverless deployment](serverless-deployment.md) | deploying the free public Vercel instance: provisioning, env vars, smoke checklist, quotas, limits |
 | [Serverless build notes](serverless-build-notes.md) | why the branch builds with webpack and stubs BLAKE3; the Siglum SDK bundle problem and rejected alternatives |
+| [Google sign-in (OAuth)](serverless-deployment.md#7-google-sign-in-oauth) | creating the Google OAuth client, the exact redirect URI, the two Vercel env vars, runtime-gated buttons, and why a Google sign-up still passes the signup gate |
 
 The authoritative product specification is
 [`zenno/specs/2026-11-07-spektrum-design.md`](../zenno/specs/2026-11-07-spektrum-design.md).

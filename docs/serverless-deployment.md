@@ -115,7 +115,7 @@ free tier. B2's first 10 GB is free with no card.
 | `ENGINE_PACKAGE_ORIGIN` | `https://packages.siglum.org/api/texlive` (allowlisted package server) |
 | `ALLOW_PUBLIC_SIGNUP` | `false` for the first deploy; `true` only after §6 |
 | `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL_CHAT`, `LLM_MODEL_FAST` | optional server key/defaults; member traffic is BYOK |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional; buttons appear only when configured |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | optional; buttons appear only when configured (Google: §7) |
 | `METRICS_TOKEN` | optional; `/api/metrics` returns 503 without it |
 | `SENTRY_DSN` | optional; leave unset unless CSP for the ingest host is added |
 
@@ -195,6 +195,9 @@ shell is needed.
 - [ ] `/api/admin/*` is 404 for a member and reachable for the owner.
 - [ ] After the flip, a fresh signup registers as a **member** and still cannot
       reach admin routes.
+- [ ] With Google credentials configured, *Continue with Google* appears on
+      both `/login` and `/signup`; a Google sign-up registers as a member
+      only, and a fourth attempt from the same IP within 15 minutes is 429.
 
 ## 6. Public signup and BYOK onboarding
 
@@ -209,7 +212,45 @@ Members use their own key: **Settings → Integrations → LLM API key**. It is
 encrypted with `LLM_KEY_ENCRYPTION_SECRET` and never returned in plaintext. The
 optional server key is owner-only and owner traffic can incur real spend.
 
-## 7. Quotas and abuse control
+## 7. Google sign-in (OAuth)
+
+Google is optional: without credentials there is no Google button anywhere, and
+email/password and invites keep working. To enable it:
+
+1. In Google Cloud Console, configure the OAuth consent screen (an **External**
+   app in Testing is enough to start) and create an **OAuth client ID** of type
+   **Web application** under APIs & Services → Credentials.
+2. Add the exact authorized redirect URI
+   `https://spektrum.vercel.app/api/auth/callback/google`. Better Auth builds
+   this from `BETTER_AUTH_URL`, so the path must match your deployed host: if
+   you got a suffixed URL such as `spektrum-olive.vercel.app`, use
+   `https://spektrum-olive.vercel.app/api/auth/callback/google` instead. A
+   mismatch produces `redirect_uri_mismatch` at consent time.
+3. Set the two Vercel environment variables — `GOOGLE_CLIENT_ID` (the client
+   ID) and `GOOGLE_CLIENT_SECRET` (the client secret) — for Production and, if
+   you use Preview deployments, Preview too. Redeploy after changing them.
+   Keep the secret out of the repo; only the variable **names** belong in
+   `.env.example` and this document.
+
+The buttons are **runtime-env-gated**, not build-time flags: the server
+components for `/login`, `/signup` and `/invite/[token]` are dynamic and
+render the *Continue with Google* button only when **both** variables are
+present, passing `googleEnabled` to the client form. With either value
+missing the button is absent and no credentials are sent to the browser.
+
+On `/signup`, the button calls
+`authClient.signIn.social({ provider: "google", requestSignUp: true, callbackURL: "/" })`.
+Google's provider has `disableImplicitSignUp: true`, so an explicit
+`requestSignUp` is required — but it does **not** bypass the signup gate:
+`databaseHooks.user.create.before` still calls `assertSignupAllowed` for
+Google-created users. While `ALLOW_PUBLIC_SIGNUP=false`, a Google sign-up for
+an address with no valid invite is rejected with `invite_required`; after the
+§6 flip it succeeds as a **member** only, with no admin-promotion path. The
+provider must also return a verified email. Both public signup entry points,
+`/sign-up/email` and `/sign-in/social`, share the 3 / 15 min per-IP budget
+(§8).
+
+## 8. Quotas and abuse control
 
 Public signup is throttled per IP (3 / 15 min) and sign-in is 5 / 15 min.
 Per user: compile 6/min (burst 12) and 60/hour, AI 30/min, uploads 20/min,
@@ -220,7 +261,7 @@ checked for the `u/<userId>/<kind>/` prefix and kind before persistence, and
 each consumer re-reads the object with `getObject` and rejects it if the **actual**
 size exceeds the cap — a presigned PUT cannot enforce content length.
 
-## 8. Backups
+## 9. Backups
 
 There is no `backup.sh` or host cron here. Use provider features: Neon
 snapshots/PITR (and branches before risky migrations), Upstash's export/backup
@@ -229,7 +270,7 @@ option for rate-limit/auth state, and B2 versioning or a periodic
 restore to a scratch Neon project before relying on it. Keep secrets out of the
 repo; only `.env.example` and this document are committed.
 
-## 9. Known limits
+## 10. Known limits
 
 - Hobby is non-commercial, fair-use; abuse can pause the project. Request bodies
   are capped at **4.5 MB** (the route's 8 MiB chat guard is unreachable on

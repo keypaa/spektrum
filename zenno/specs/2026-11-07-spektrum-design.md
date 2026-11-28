@@ -1212,8 +1212,8 @@ depth on top of that:
 - `emailAndPassword.disableSignUp = false` — invites must be able to create credentials
   accounts through the normal endpoint, so the hook, not the flag, is the gate.
 - Google sets `disableImplicitSignUp: true`, so a stranger reaching Google consent gets
-  `?error=signup_disabled` and no user row. Only the invite page calls
-  `signIn.social({ provider: "google", requestSignUp: true })`.
+  `?error=signup_disabled` and no user row. Both the invite page and the public
+  signup page call `signIn.social({ provider: "google", requestSignUp: true })`.
 - `user.validateUserInfo` rejects an unverified provider email.
 
 ### 10.1b Invites

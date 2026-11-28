@@ -115,8 +115,14 @@ function createAuth() {
         "/sign-in/email": { window: 15 * 60, max: 5 },
         // free-tier abuse control: public signup is capped by the shared
         // budget (3 / 15 min per IP) rather than the generic 5 / 15 min.
+        // Both entry points are covered — email registration and social
+        // sign-in, which can also create an account when signup is open.
         "/sign-up/email": {
           window: BUDGETS.signup.windowMs / 1000, // Better Auth uses seconds
+          max: BUDGETS.signup.limit,
+        },
+        "/sign-in/social": {
+          window: BUDGETS.signup.windowMs / 1000,
           max: BUDGETS.signup.limit,
         },
       },
