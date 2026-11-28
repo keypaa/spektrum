@@ -8,16 +8,20 @@ import { listRevisionDocuments } from "@spektrum/db/documents";
 import { revisionHash } from "@spektrum/shared/revision";
 import type { Diagnostic, ProjectStats } from "@spektrum/shared/compile";
 
-function ownedProject(userId: string, projectId: string) {
-  return and(
-    eq(projects.id, projectId),
-    eq(projects.ownerId, userId),
-    isNull(projects.deletedAt),
-  );
+function activeProject(projectId: string) {
+  return and(eq(projects.id, projectId), isNull(projects.deletedAt));
 }
 
-export async function getRender(
-  userId: string,
+async function isOwnedProject(userId: string, projectId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(activeProject(projectId), eq(projects.ownerId, userId)))
+    .limit(1);
+  return Boolean(row);
+}
+
+export async function getRenderForProject(
   projectId: string,
   revision: string,
 ): Promise<{ pdfKey: string; synctexKey: string | null } | null> {
@@ -29,7 +33,7 @@ export async function getRender(
     .from(pdfRenders)
     .innerJoin(
       projects,
-      and(eq(projects.id, pdfRenders.projectId), ownedProject(userId, projectId)),
+      and(eq(projects.id, pdfRenders.projectId), activeProject(projectId)),
     )
     .where(
       and(
@@ -39,6 +43,16 @@ export async function getRender(
       ),
     );
   return row?.pdfKey ? { pdfKey: row.pdfKey, synctexKey: row.synctexKey } : null;
+}
+
+/** Owner-scoped wrapper kept for callers outside the project surface. */
+export async function getRender(
+  userId: string,
+  projectId: string,
+  revision: string,
+): Promise<{ pdfKey: string; synctexKey: string | null } | null> {
+  if (!(await isOwnedProject(userId, projectId))) return null;
+  return getRenderForProject(projectId, revision);
 }
 
 export interface LatestRender {
@@ -54,8 +68,7 @@ export interface LatestRender {
   isCurrent: boolean;
 }
 
-export async function getLatestRender(
-  userId: string,
+export async function getLatestRenderForProject(
   projectId: string,
 ): Promise<{ render: LatestRender; revisionHash: string } | null> {
   const rows = await db
@@ -71,7 +84,7 @@ export async function getLatestRender(
     .from(pdfRenders)
     .innerJoin(
       projects,
-      and(eq(projects.id, pdfRenders.projectId), ownedProject(userId, projectId)),
+      and(eq(projects.id, pdfRenders.projectId), activeProject(projectId)),
     )
     .where(eq(pdfRenders.projectId, projectId))
     .orderBy(desc(pdfRenders.createdAt), desc(pdfRenders.id))
@@ -109,8 +122,7 @@ export async function getLatestRender(
   };
 }
 
-export async function getRenderLog(
-  userId: string,
+export async function getRenderLogForProject(
   projectId: string,
   revision: string,
 ): Promise<string | null> {
@@ -119,7 +131,7 @@ export async function getRenderLog(
     .from(pdfRenders)
     .innerJoin(
       projects,
-      and(eq(projects.id, pdfRenders.projectId), ownedProject(userId, projectId)),
+      and(eq(projects.id, pdfRenders.projectId), activeProject(projectId)),
     )
     .where(
       and(
@@ -128,4 +140,22 @@ export async function getRenderLog(
       ),
     );
   return row?.log ?? null;
+}
+
+export async function getRenderLog(
+  userId: string,
+  projectId: string,
+  revision: string,
+): Promise<string | null> {
+  if (!(await isOwnedProject(userId, projectId))) return null;
+  return getRenderLogForProject(projectId, revision);
+}
+
+/** Owner-scoped wrapper kept for callers outside the project surface. */
+export async function getLatestRender(
+  userId: string,
+  projectId: string,
+): Promise<{ render: LatestRender; revisionHash: string } | null> {
+  if (!(await isOwnedProject(userId, projectId))) return null;
+  return getLatestRenderForProject(projectId);
 }

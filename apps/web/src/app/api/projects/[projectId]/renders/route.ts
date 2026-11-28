@@ -1,26 +1,25 @@
 // POST /api/projects/:projectId/renders — commit a browser compile result.
-// The bytes were uploaded directly to R2; this route only accepts the signed
-// keys, validates them against the session, and writes the render row.
+// Registered callers keep the session path; a link cookie is only consulted
+// when requireUser throws (anonymous guest fallback).
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/auth/session";
+import { requireProjectAccess, resolvePrincipal, type Principal } from "@/lib/access";
 import { errorResponse } from "@/auth/route-errors";
 import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { diagnosticSchema, projectStatsSchema } from "@spektrum/shared/compile";
 import {
-  commitRender,
+  commitRenderForProject,
   CommitRenderError,
   type CommitRenderBody,
 } from "@/lib/render-commit";
 
 export const runtime = "nodejs";
-// Committing a render verifies every signed key with getObject before writing
-// the row; allow the full Hobby budget for a large PDF/SyncTeX pair.
 export const maxDuration = 300;
 
-const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const commitRenderBodySchema = z.object({
   revision: z.string().regex(/^[0-9a-f]{64}$/),
@@ -44,14 +43,25 @@ export async function POST(
   ctx: { params: Promise<{ projectId: string }> },
 ) {
   try {
-    const user = await requireUser();
+    let principal: Principal;
+    try {
+      const user = await requireUser();
+      // The registered auth shape is derived from the session, never from a
+      // cookie: global roles never bypass project membership.
+      principal = { kind: "user", id: user.id, role: user.role };
+    } catch (error) {
+      const fromLink = await resolvePrincipal(await headers());
+      if (!fromLink) throw error;
+      principal = fromLink;
+    }
     assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId } = await ctx.params;
     if (!UUID_RE.test(projectId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
+    await requireProjectAccess(principal, projectId, "editor");
     const body: CommitRenderBody = commitRenderBodySchema.parse(await req.json());
-    return NextResponse.json(await commitRender(user.id, projectId, body));
+    return NextResponse.json(await commitRenderForProject(principal.id, projectId, body));
   } catch (error) {
     if (error instanceof CommitRenderError) {
       return NextResponse.json(

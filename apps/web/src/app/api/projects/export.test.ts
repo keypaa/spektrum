@@ -38,6 +38,15 @@ describe("export routes", () => {
     expect(res.headers.get("content-disposition")).toContain("P.zip");
   });
 
+  it("denies guests: export stays session/owner-gated", async () => {
+    // A link cookie grants project access but not a session: export routes
+    // still call requireUser, so the guest fallback never reaches them.
+    state.user = null;
+    expect((await getOne(new Request("http://x") as never, ctx(OWNED))).status).toBe(401);
+    expect((await getAll()).status).toBe(401);
+    state.user = { id: "u1", email: "u@x", role: "owner" };
+  });
+
   it("GET /export returns the all-projects zip", async () => {
     const res = await getAll();
     expect(res.status).toBe(200);

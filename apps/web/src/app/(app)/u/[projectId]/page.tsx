@@ -1,19 +1,21 @@
 import { notFound, redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { eq } from "drizzle-orm";
 import type { ReactElement } from "react";
 import { db } from "@spektrum/db";
 import { users } from "@spektrum/db/schema";
-import { requireUser, UnauthorizedError } from "@/auth/session";
+import { ForbiddenError, UnauthorizedError } from "@/auth/session";
 import { getLlmKeyStatus } from "@/auth/llm-key";
 import { loadWebEnv } from "@spektrum/shared/env";
-import { getProject, listProjects } from "@/lib/projects";
+import { isGuestPrincipal, requireProjectAccess, resolvePrincipal } from "@/lib/access";
+import { getProjectAccessible, listAccessibleProjects } from "@/lib/projects";
 import {
-  getDocumentById,
-  getDocumentByPath,
-  listTree,
+  getDocumentByIdForProject,
+  getDocumentByPathForProject,
+  listDocumentRecords,
 } from "@/lib/documents";
 import { EditorClient } from "./editor-client";
-import { getLatestRender } from "@/lib/render-store";
+import { getLatestRenderForProject } from "@/lib/render-store";
 
 export default async function EditorPage({
   params,
@@ -22,20 +24,24 @@ export default async function EditorPage({
   params: Promise<{ projectId: string }>;
   searchParams: Promise<{ p?: string }>;
 }): Promise<ReactElement> {
-  let user;
-  try {
-    user = await requireUser();
-  } catch (e) {
-    if (e instanceof UnauthorizedError) redirect("/login");
-    throw e;
-  }
+  const principal = await resolvePrincipal(await headers());
   const { projectId } = await params;
   const { p } = await searchParams;
 
-  const project = await getProject(user.id, projectId);
+  let role;
+  try {
+    ({ role } = await requireProjectAccess(principal, projectId, "viewer"));
+  } catch (e) {
+    if (e instanceof UnauthorizedError) redirect("/login");
+    if (e instanceof ForbiddenError) notFound();
+    throw e;
+  }
+  void role;
+
+  const project = await getProjectAccessible(principal!, projectId);
   if (!project) notFound();
 
-  const documents = await listTree(user.id, projectId);
+  const documents = await listDocumentRecords(projectId);
   // Initial document: ?p= if it exists, else the main document's path, else
   // the first .tex, else the first document.
   const initialPath =
@@ -48,34 +54,45 @@ export default async function EditorPage({
     null;
 
   const initialDocument = initialPath
-    ? ((await getDocumentByPath(user.id, projectId, initialPath)) ??
-      (await getDocumentById(
-        user.id,
-        projectId,
-        project.mainDocumentId ?? "",
-      )))
+    ? ((await getDocumentByPathForProject(projectId, initialPath)) ??
+      (await getDocumentByIdForProject(projectId, project.mainDocumentId ?? "")))
     : null;
 
-  const initialRender = await getLatestRender(user.id, projectId);
-  const keyStatus = await getLlmKeyStatus(user.id);
-  const aiEnabled =
-    keyStatus.configured ||
-    (user.role === "owner" && Boolean(loadWebEnv().llmApiKey));
+  const initialRender = await getLatestRenderForProject(projectId);
   const mainFilePath =
     documents.find((d) => d.id === project.mainDocumentId)?.path ??
     initialPath ??
     "";
 
-  const [profile] = await db
-    .select({ name: users.name })
-    .from(users)
-    .where(eq(users.id, user.id))
-    .limit(1);
+  const guest = isGuestPrincipal(principal!);
+  let user: { name: string; email?: string };
+  let aiEnabled = false;
+  if (guest) {
+    // No LLM key lookup and no users-by-id profile for an anonymous link
+    // visitor: they have no account row to read.
+    user = { name: principal!.kind === "guest" ? principal!.displayName : "Guest" };
+  } else {
+    const userId = principal!.kind === "user" ? principal!.id : "";
+    const keyStatus = await getLlmKeyStatus(userId);
+    aiEnabled =
+      keyStatus.configured ||
+      (principal!.kind === "user" &&
+        principal!.role === "owner" &&
+        Boolean(loadWebEnv().llmApiKey));
+    const [profile] = await db
+      .select({ name: users.name, email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    user = profile?.email
+      ? { name: profile.name ?? profile.email, email: profile.email }
+      : { name: profile?.name ?? userId };
+  }
 
   return (
     <EditorClient
       project={{ id: project.id, name: project.name }}
-      projects={(await listProjects(user.id)).map(({ id, name }) => ({ id, name }))}
+      projects={(await listAccessibleProjects(principal!)).map(({ id, name }) => ({ id, name }))}
       documents={documents}
       initialDocument={initialDocument}
       mainFilePath={mainFilePath}
@@ -94,7 +111,7 @@ export default async function EditorPage({
             }
           : null
       }
-      user={{ name: profile?.name ?? user.email, email: user.email }}
+      user={user}
       aiEnabled={aiEnabled}
     />
   );

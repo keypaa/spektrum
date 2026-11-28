@@ -6,6 +6,7 @@ import { BUDGETS, consume, getRedis } from "@spektrum/shared/rate-limit";
 import { revisionHash } from "@spektrum/shared/revision";
 import {
   getDocumentByPath,
+  getDocumentByPathForProject,
   listRevisionDocuments,
 } from "./documents";
 import { getProject } from "./projects";
@@ -32,6 +33,23 @@ export async function enqueueProjectCompile(
   const main = await getDocumentByPath(user.id, projectId, mainFile);
   if (!main) return { kind: "not_found" };
 
+  return enqueueProjectCompileForProject(user.id, projectId, mainFile, options);
+}
+
+/**
+ * Principal-aware variant: the access layer has already authorised this
+ * visitor, so only the project and its main file are checked. Budget keys use
+ * the visitor id, not the owner id.
+ */
+export async function enqueueProjectCompileForProject(
+  principalId: string,
+  projectId: string,
+  mainFile: string,
+  options: { force?: boolean } = {},
+): Promise<CompileRequestResult> {
+  const main = await getDocumentByPathForProject(projectId, mainFile);
+  if (!main) return { kind: "not_found" };
+
   const revision = revisionHash(await listRevisionDocuments(projectId));
 
   const [cached] = await db
@@ -46,11 +64,11 @@ export async function enqueueProjectCompile(
     );
   if (cached && !options.force) return { kind: "cached", revision };
 
-  const hourly = await consume(`compileHourly:${user.id}`, BUDGETS.compileHourly);
+  const hourly = await consume(`compileHourly:${principalId}`, BUDGETS.compileHourly);
   if (!hourly.allowed) {
     return { kind: "rate_limited", retryAfterMs: hourly.retryAfterMs };
   }
-  const limit = await consume(`compile:${user.id}`, BUDGETS.compile);
+  const limit = await consume(`compile:${principalId}`, BUDGETS.compile);
   if (!limit.allowed) {
     return { kind: "rate_limited", retryAfterMs: limit.retryAfterMs };
   }

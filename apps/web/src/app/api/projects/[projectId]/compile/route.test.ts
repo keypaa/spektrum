@@ -1,0 +1,103 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+
+const PROJECT_ID = "00000000-0000-4000-8000-000000000000";
+const DOC_ID = "11111111-1111-4111-8111-111111111111";
+
+const state = vi.hoisted(() => ({
+  principal: null as null | { kind: "user"; id: string; role: string } | { kind: "guest"; id: string; projectId: string; displayName: string; colour: string },
+  role: "editor" as string,
+  member: true,
+  denied: false,
+  needed: [] as string[],
+  sharingChecks: 0,
+  calls: [] as Array<Record<string, unknown>>,
+}));
+
+const guest = () => ({ kind: "guest" as const, id: "guest-abc", projectId: PROJECT_ID, displayName: "Guest ABCD", colour: "#e0567b" });
+const _member = () => ({ kind: "user" as const, id: "u1", role: "member" });
+
+vi.mock("@/auth/session", async (io) => {
+  const actual = await io<typeof import("@/auth/session")>();
+  return { ...actual, requireUser: vi.fn(async () => { throw new actual.UnauthorizedError(); }) };
+});
+
+vi.mock("@/lib/access", async () => {
+  const { UnauthorizedError, ForbiddenError } = await import("@/auth/session");
+  return {
+    resolvePrincipal: async () => state.principal,
+    requireProjectAccess: async (_p: unknown, projectId: string, needed: string) => {
+      state.needed.push(needed);
+      if (state.denied) throw new ForbiddenError("project_access");
+      if (!state.principal) throw new UnauthorizedError();
+      return { principal: state.principal, project: { id: projectId, ownerId: "owner-1" }, role: state.role };
+    },
+    requireProjectSharingAccess: async (_p: unknown, projectId: string) => {
+      state.sharingChecks += 1;
+      const p = state.principal;
+      if (state.denied || !p || p.kind === "guest" || !state.member) throw new ForbiddenError("sharing");
+      return { principal: p, project: { id: projectId, ownerId: "owner-1" }, role: state.role };
+    },
+    isGuestPrincipal: (p: { kind: string }) => p.kind === "guest",
+  };
+});
+
+
+vi.mock("@/lib/compile-request", () => {
+  const enqueue = vi.fn(async (userId: string, projectId: string, mainFile: string, options: { force?: boolean }) => {
+    state.calls.push({ fn: "enqueueProjectCompileForProject", userId, projectId, mainFile, options });
+    return { kind: "enqueued" as const, revision: "a".repeat(64) };
+  });
+  return {
+    enqueueProjectCompile: (user: { id: string }, projectId: string, mainFile: string, options: { force?: boolean }) =>
+      enqueue(user.id, projectId, mainFile, options),
+    enqueueProjectCompileForProject: enqueue,
+  };
+});
+
+import { POST } from "./route";
+import { enqueueProjectCompileForProject } from "@/lib/compile-request";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.principal = guest();
+  state.role = "editor";
+  state.member = true;
+  state.denied = false;
+  state.needed = [];
+  state.sharingChecks = 0;
+  state.calls = [];
+});
+
+const req = (url: string, method = "GET", body?: unknown) =>
+  new Request(url, {
+    method,
+    headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }) as never;
+const ctxProject = (projectId = PROJECT_ID) => ({ params: Promise.resolve({ projectId }) }) as never;
+const _ctxDoc = (projectId = PROJECT_ID, documentId = DOC_ID) =>
+  ({ params: Promise.resolve({ projectId, documentId }) }) as never;
+
+const url = "http://localhost:3000/api/projects/" + PROJECT_ID + "/compile";
+
+describe("POST /api/projects/:id/compile", () => {
+  it("lets a guest compile at viewer level", async () => {
+    state.role = "viewer";
+    const res = await POST(req(url, "POST", { mainFile: "main.tex" }), ctxProject());
+    expect(res.status).toBe(202);
+    expect(state.needed).toEqual(["viewer"]);
+    expect(enqueueProjectCompileForProject).toHaveBeenCalled();
+  });
+
+  it("401 without a principal and 403 when denied", async () => {
+    state.principal = null;
+    expect((await POST(req(url, "POST", { mainFile: "main.tex" }), ctxProject())).status).toBe(401);
+    state.principal = guest();
+    state.denied = true;
+    expect((await POST(req(url, "POST", { mainFile: "main.tex" }), ctxProject())).status).toBe(403);
+    expect(enqueueProjectCompileForProject).not.toHaveBeenCalled();
+  });
+});

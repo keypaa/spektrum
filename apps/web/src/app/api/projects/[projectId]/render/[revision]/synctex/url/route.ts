@@ -1,11 +1,11 @@
 // GET /api/projects/:projectId/render/:revision/synctex/url
-//   -> { url }: short-lived signed GET for the owner's SyncTeX object.
-// Ownership is resolved from the session before a URL is minted; no raw key
-// from the browser is ever accepted.
+//   -> { url }: short-lived signed GET for the caller's SyncTeX object.
+// Access is resolved on every request; no raw key from the browser is accepted.
+import { headers } from "next/headers";
 import { NextResponse } from "next/server";
-import { requireUser } from "@/auth/session";
+import { requireProjectAccess, resolvePrincipal } from "@/lib/access";
 import { errorResponse } from "@/auth/route-errors";
-import { getRender } from "@/lib/render-store";
+import { getRenderForProject } from "@/lib/render-store";
 import { presignDownload } from "@spektrum/storage";
 
 export const runtime = "nodejs";
@@ -18,12 +18,13 @@ export async function GET(
   ctx: { params: Promise<{ projectId: string; revision: string }> },
 ) {
   try {
-    const user = await requireUser();
     const { projectId, revision } = await ctx.params;
     if (!UUID_RE.test(projectId) || !REVISION_RE.test(revision)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const found = await getRender(user.id, projectId, revision);
+    const principal = await resolvePrincipal(await headers());
+    await requireProjectAccess(principal, projectId, "viewer");
+    const found = await getRenderForProject(projectId, revision);
     if (!found?.synctexKey) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }

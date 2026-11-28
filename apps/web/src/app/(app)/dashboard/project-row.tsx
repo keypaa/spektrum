@@ -35,8 +35,18 @@ export function ProjectRow({
             <span className="block h-full w-full" />
           </div>
           <div className="flex h-full w-full flex-1 cursor-pointer flex-col justify-center overflow-hidden">
-            <div className="truncate text-sm text-text-nav-primary">
-              {project.name}
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="truncate text-sm text-text-nav-primary">
+                {project.name}
+              </span>
+              {project.shared ? (
+                <span
+                  data-testid={`project-shared-${project.id}`}
+                  className="flex-none rounded bg-button-secondary-bg px-1.5 py-0.5 text-[10px] font-medium text-button-secondary-text"
+                >
+                  Shared
+                </span>
+              ) : null}
             </div>
           </div>
           <div className="w-20 flex-none py-2 text-right text-xs font-light text-nowrap text-text-nav-secondary">

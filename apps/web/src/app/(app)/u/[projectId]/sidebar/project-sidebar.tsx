@@ -59,7 +59,7 @@ export interface ProjectSidebarProps {
   onRenameThread(thread: ChatThreadSummary, title: string): void;
   onDeleteThread(thread: ChatThreadSummary): void;
   onRegenerateThread(thread: ChatThreadSummary): void;
-  user: { name: string; email: string };
+  user: { name: string; email?: string };
 }
 
 export function kindIcon(kind: DocumentKind): typeof IconFile {
@@ -185,19 +185,31 @@ export function ProjectSidebar({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <AccountMenu
-          userEmail={user.email}
-          side="bottom"
-          trigger={
-            <button
-              type="button"
-              aria-label={`${user.name} account`}
-              className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-white text-sm font-medium text-black ring-2 ring-bg-sidepanel transition-colors hover:bg-bg-tertiary"
-            >
-              {user.name.charAt(0).toUpperCase()}
-            </button>
-          }
-        />
+        {user.email ? (
+          <AccountMenu
+            userEmail={user.email}
+            side="bottom"
+            trigger={
+              <button
+                type="button"
+                aria-label={`${user.name} account`}
+                className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-white text-sm font-medium text-black ring-2 ring-bg-sidepanel transition-colors hover:bg-bg-tertiary"
+              >
+                {user.name.charAt(0).toUpperCase()}
+              </button>
+            }
+          />
+        ) : (
+          // Guests have no account menu (Task 5 adds presence controls here).
+          <button
+            type="button"
+            aria-label={`${user.name} (guest)`}
+            title={`${user.name} — Guest`}
+            className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-white text-sm font-medium text-black ring-2 ring-bg-sidepanel"
+          >
+            {user.name.charAt(0).toUpperCase()}
+          </button>
+        )}
       </div>
 
       {/* Files / Chats underline row with the search and plus buttons. */}

@@ -1,20 +1,149 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { db } from "@spektrum/db";
-import { documents, folders, projects } from "@spektrum/db/schema";
+import { documents, folders, projects, projectMembers } from "@spektrum/db/schema";
 import { BLANK_MAIN_TEX, EXAMPLE_MAIN_TEX } from "./templates";
 import { deleteProjectChatImages } from "./ai/chat-store";
+import type { Principal } from "./access";
 
 export interface ProjectRow {
   id: string;
   name: string;
   folderId: string | null;
   createdAt: Date;
+  /** True for a project reached through membership rather than ownership. */
+  shared?: boolean;
 }
 
 export interface ProjectSummary {
   id: string;
   name: string;
   mainDocumentId: string | null;
+}
+
+export type GeneralAccess = "invited" | "link";
+
+export interface AccessibleProject extends ProjectSummary {
+  generalAccess: GeneralAccess;
+}
+
+const projectColumns = {
+  id: projects.id,
+  name: projects.name,
+  mainDocumentId: projects.mainDocumentId,
+  folderId: projects.folderId,
+  createdAt: projects.createdAt,
+  ownerId: projects.ownerId,
+  generalAccess: projects.generalAccess,
+  shareTokenHash: projects.shareTokenHash,
+};
+
+/**
+ * Every project the principal can list: owned projects plus projects where
+ * they hold a membership row. A link cookie grants access to one project by
+ * URL, not a dashboard listing; guests only ever see their own link project.
+ */
+export async function listAccessibleProjects(
+  principal: Principal,
+): Promise<ProjectRow[]> {
+  if (principal.kind === "guest") {
+    const [row] = await db
+      .select({
+        id: projects.id,
+        name: projects.name,
+        folderId: projects.folderId,
+        createdAt: projects.createdAt,
+      })
+      .from(projects)
+      .where(
+        and(
+          eq(projects.id, principal.projectId),
+          eq(projects.generalAccess, "link"),
+          isNull(projects.deletedAt),
+        ),
+      )
+      .limit(1);
+    return row ? [{ ...row, shared: true }] : [];
+  }
+
+  const owned = await db
+    .select({
+      id: projects.id,
+      name: projects.name,
+      folderId: projects.folderId,
+      createdAt: projects.createdAt,
+    })
+    .from(projects)
+    .where(and(eq(projects.ownerId, principal.id), isNull(projects.deletedAt)));
+
+  const memberRows = await db
+    .select({
+      id: projects.id,
+      name: projects.name,
+      folderId: projects.folderId,
+      createdAt: projects.createdAt,
+    })
+    .from(projects)
+    .innerJoin(
+      projectMembers,
+      eq(projectMembers.projectId, projects.id),
+    )
+    .where(
+      and(
+        eq(projectMembers.userId, principal.id),
+        isNull(projects.deletedAt),
+      ),
+    );
+
+  const byId = new Map<string, ProjectRow>();
+  for (const row of owned) byId.set(row.id, { ...row, shared: false });
+  for (const row of memberRows) {
+    if (!byId.has(row.id)) byId.set(row.id, { ...row, shared: true });
+  }
+  return [...byId.values()].sort(
+    (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+  );
+}
+
+/** One visible project with its general-access mode, for RSC/route callers. */
+export async function getProjectAccessible(
+  principal: Principal,
+  projectId: string,
+): Promise<AccessibleProject | null> {
+  const [row] = await db
+    .select(projectColumns)
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
+    .limit(1);
+  if (!row) return null;
+
+  if (principal.kind === "guest") {
+    if (
+      principal.projectId !== projectId ||
+      row.generalAccess !== "link" ||
+      !row.shareTokenHash
+    ) {
+      return null;
+    }
+  } else if (row.ownerId !== principal.id) {
+    const [membership] = await db
+      .select({ userId: projectMembers.userId })
+      .from(projectMembers)
+      .where(
+        and(
+          eq(projectMembers.projectId, projectId),
+          eq(projectMembers.userId, principal.id),
+        ),
+      )
+      .limit(1);
+    if (!membership) return null;
+  }
+
+  return {
+    id: row.id,
+    name: row.name,
+    mainDocumentId: row.mainDocumentId,
+    generalAccess: row.generalAccess,
+  };
 }
 
 export async function listProjects(ownerId: string): Promise<ProjectRow[]> {

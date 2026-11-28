@@ -139,7 +139,8 @@ export interface EditorClientProps {
     diagnostics: Diagnostic[];
     stats: ProjectStats | null;
   } | null;
-  user: { name: string; email: string };
+  /** Guests have a display name but no account email. */
+  user: { name: string; email?: string };
   aiEnabled: boolean;
 }
 

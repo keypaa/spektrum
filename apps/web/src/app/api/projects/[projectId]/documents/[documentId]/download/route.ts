@@ -1,15 +1,13 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { StorageError } from "@spektrum/storage";
-import { requireUser } from "@/auth/session";
+import { requireProjectAccess, resolvePrincipal } from "@/lib/access";
 import { errorResponse } from "@/auth/route-errors";
 import { getDocumentObject } from "@/lib/document-blob";
-import { ProjectNotFoundError, getDocumentById } from "@/lib/documents";
+import { ProjectNotFoundError, getDocumentByIdForProject } from "@/lib/documents";
 
 // GET /api/projects/:projectId/documents/:documentId/download
 //   -> the document as an attachment with an attachment Content-Disposition.
-// The filename is the basename, JSON-quoted, with any `"`/CR/LF stripped so it
-// cannot break out of the header. Uploaded binaries are served from the
-// `uploads` bucket with their real type instead of being mangled as text.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -39,12 +37,13 @@ export async function GET(
   ctx: { params: Promise<{ projectId: string; documentId: string }> },
 ) {
   try {
-    const user = await requireUser();
     const { projectId, documentId } = await ctx.params;
     if (!isUuid(projectId) || !isUuid(documentId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const document = await getDocumentById(user.id, projectId, documentId);
+    const principal = await resolvePrincipal(await headers());
+    await requireProjectAccess(principal, projectId, "viewer");
+    const document = await getDocumentByIdForProject(projectId, documentId);
     if (!document) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
@@ -53,8 +52,6 @@ export async function GET(
     const disposition = `attachment; filename=${JSON.stringify(safe)}`;
     const common = {
       "content-disposition": disposition,
-      // A download is never rendered in the page: stop the browser from
-      // sniffing a different type for an uploaded .html/.svg.
       "x-content-type-options": "nosniff",
     };
 
@@ -62,10 +59,7 @@ export async function GET(
       const object = await getDocumentObject(document.blobKey);
       return new NextResponse(new Uint8Array(object.body), {
         status: 200,
-        headers: {
-          ...common,
-          "content-type": contentTypeFor(document.path),
-        },
+        headers: { ...common, "content-type": contentTypeFor(document.path) },
       });
     }
 

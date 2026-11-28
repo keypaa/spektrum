@@ -1,13 +1,15 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
-import { documents, folders, projects, users } from "@spektrum/db/schema";
+import { documents, folders, projects, projectMembers, users } from "@spektrum/db/schema";
 import { BLANK_MAIN_TEX, EXAMPLE_MAIN_TEX } from "./templates";
 import {
   createFolder,
   createProject,
   duplicateProject,
   getProject,
+  getProjectAccessible,
+  listAccessibleProjects,
   listProjects,
   projectName,
   renameProject,
@@ -301,5 +303,55 @@ describe("createFolder and projectName", () => {
     expect(await projectName(ownerId, id)).toBe("Named");
     expect(await projectName(otherId, id)).toBe("New Project");
     expect(await projectName(ownerId, crypto.randomUUID())).toBe("New Project");
+  });
+});
+
+describe("principal-aware access", () => {
+  it("lists owned projects without a Shared marker and member projects with one", async () => {
+    const ownerId = await makeOwner();
+    const memberId = await makeOwner();
+    const strangerId = await makeOwner();
+    const owned = await createProject(ownerId, "Owned");
+    const shared = await createProject(ownerId, "Shared");
+    await db.insert(projectMembers).values({ projectId: shared.id, userId: memberId, role: "viewer" });
+
+    const ownerRows = await listAccessibleProjects({ kind: "user", id: ownerId, role: "owner" });
+    expect(ownerRows.map((row) => row.id)).toContain(owned.id);
+    expect(ownerRows.find((row) => row.id === owned.id)?.shared).toBeFalsy();
+
+    const memberRows = await listAccessibleProjects({ kind: "user", id: memberId, role: "member" });
+    expect(memberRows.map((row) => row.id)).toEqual([shared.id]);
+    expect(memberRows[0]!.shared).toBe(true);
+
+    const strangerRows = await listAccessibleProjects({ kind: "user", id: strangerId, role: "member" });
+    expect(strangerRows).toEqual([]);
+  });
+
+  it("resolves one project with generalAccess for a member and a link guest", async () => {
+    const ownerId = await makeOwner();
+    const memberId = await makeOwner();
+    const projectId = await createProject(ownerId, "Team").then((p) => p.id);
+    await db.update(projects).set({ generalAccess: "link", shareTokenHash: "hash" }).where(eq(projects.id, projectId));
+    await db.insert(projectMembers).values({ projectId, userId: memberId, role: "editor" });
+
+    const member = await getProjectAccessible({ kind: "user", id: memberId, role: "member" }, projectId);
+    expect(member).toMatchObject({ id: projectId, name: "Team", generalAccess: "link" });
+    expect(member?.mainDocumentId).not.toBeNull();
+
+    const guest = await getProjectAccessible(
+      { kind: "guest", id: "guest-1", projectId, displayName: "Guest", colour: "#fff" }, projectId,
+    );
+    expect(guest?.generalAccess).toBe("link");
+
+    const otherGuest = await getProjectAccessible(
+      { kind: "guest", id: "guest-2", projectId: crypto.randomUUID(), displayName: "Guest", colour: "#fff" }, projectId,
+    );
+    expect(otherGuest).toBeNull();
+  });
+
+  it("keeps listProjects as the owner-only wrapper", async () => {
+    const ownerId = await makeOwner();
+    const created = await createProject(ownerId, "Wrapper");
+    expect((await listProjects(ownerId)).map((row) => row.id)).toEqual([created.id]);
   });
 });

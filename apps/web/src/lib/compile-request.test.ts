@@ -24,6 +24,7 @@ vi.mock("@spektrum/shared/rate-limit", async (importOriginal) => {
 vi.mock("./compile-queue", () => ({ enqueueCompile: mocks.enqueueCompile }));
 vi.mock("./documents", () => ({
   getDocumentByPath: mocks.document,
+  getDocumentByPathForProject: mocks.document,
   listRevisionDocuments: mocks.documents,
 }));
 vi.mock("./projects", () => ({ getProject: mocks.project }));
