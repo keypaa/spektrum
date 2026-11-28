@@ -10,6 +10,7 @@ const PUBLIC_PATHS = [
   // Guarded by METRICS_TOKEN inside the route (fails closed in production).
   "/api/metrics",
   "/login",
+  "/signup",
   "/invite",
   "/_next",
   "/fonts",
@@ -47,5 +48,5 @@ export default function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api/auth|api/health|api/metrics|login|invite|_next|fonts|favicon.ico|icon|icon.svg).*)"],
+  matcher: ["/((?!api/auth|api/health|api/metrics|login|signup|invite|_next|fonts|favicon.ico|icon|icon.svg).*)"],
 };
