@@ -142,3 +142,30 @@ planned together to avoid keybinding and layout conflicts — especially 1/3/9/1
     action), how to handle multi-line/multi-page matches, and what happens
     when no SyncTeX map is available. Add to the Monaco/editor planning batch
     since it touches `pdf-pane.tsx` and `editor-client.tsx`.
+
+13. **Owners stuck on "Reconnecting…" with empty editor in link-mode projects
+    (reproduced 2026-11-29, still open).** Reproduced on
+    `f66b8be9-…` in a clean browser tab: status pill shows "Reconnecting…",
+    Monaco has 1 empty line, no console errors. Evidence gathered:
+    - Server room state is correct (`yjs_snapshots.state` decodes to the full
+      10,737-character `main.tex`); no pending `yjs_updates`.
+    - A raw WebSocket to `/api/realtime/...` opens and receives valid sync
+      frames (step1 12 bytes, step2 10,767 bytes, awareness 107 bytes).
+    - The client hook DOES construct `WebsocketProvider` (patched constructor
+      logged multiple `new WebSocket` calls) — earlier "no WS" network captures
+      were a tooling artifact; CDP did not report WS upgrades.
+    - With temporary diagnostics deployed: server logged `server hello` on each
+      connection but NEVER logged an incoming sync frame — the client provider
+      opens the socket but never sends sync step1.
+    - y-websocket's client `onopen` sends step1 only if `provider.ws === websocket`;
+      the twice-constructed provider (React StrictMode / Fast Refresh) and
+      `provider.destroy()` in cleanup are the prime suspects.
+    - The "Here now" avatars are also wrong: `visibleParticipants` falls back
+      to the RSC participant list whenever awareness is empty, so it shows
+      invited people instead of only people actually on the page.
+    - Temporary `COLLAB-DIAG` logging was added, used, and fully removed; final
+      clean deploy `spektrum-lsr8mo7y3` is live and health is green.
+    Next step: reproduce in dev with the diagnostics re-applied locally (never
+    in production again), or fix the suspected double-mount directly: remove
+    `provider.destroy()` from cleanup when another effect has already replaced
+    the instance, and never fall back to the RSC participants for "Here now".
