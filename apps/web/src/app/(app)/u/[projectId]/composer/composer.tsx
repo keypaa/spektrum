@@ -75,6 +75,7 @@ export function Composer({
   onClearSelection = () => undefined,
   onNavigateToSelection = () => undefined,
   beforeSend,
+  presetPrompt,
   imageSupport,
   imageSupportOverride,
 }: {
@@ -92,6 +93,10 @@ export function Composer({
     endLine: number;
   }): void;
   beforeSend?(): Promise<void>;
+  /** Ctrl+K and other inline actions fill the existing composer. `token`
+   *  changes on every request so the same prompt can be re-applied. The
+   *  conversation itself is untouched. */
+  presetPrompt?: { text: string; token: number } | null;
   /** Detected capability of the active chat model; fetched when omitted. */
   imageSupport?: ImageSupport | undefined;
   /** Settings override; read from preferences when omitted. */
@@ -235,6 +240,14 @@ export function Composer({
     setMentionIndex(0);
     areaRef.current?.focus();
   };
+
+  // An inline action presets the prompt on this existing thread; it never
+  // resets or sends on the user's behalf.
+  useEffect(() => {
+    if (!presetPrompt) return;
+    setValue(presetPrompt.text);
+    areaRef.current?.focus();
+  }, [presetPrompt]);
 
   useLayoutEffect(() => {
     const el = areaRef.current;

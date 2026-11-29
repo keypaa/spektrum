@@ -10,6 +10,9 @@ const state = vi.hoisted(() => ({
     updateOptions: ReturnType<typeof vi.fn>;
     revealLineInCenter: ReturnType<typeof vi.fn>;
     setSelection: ReturnType<typeof vi.fn>;
+    addContentWidget: ReturnType<typeof vi.fn>;
+    removeContentWidget: ReturnType<typeof vi.fn>;
+    layoutContentWidget: ReturnType<typeof vi.fn>;
   },
   selectionHandler: null as null | ((event: unknown) => void),
 }));
@@ -35,6 +38,9 @@ vi.mock("@/editor/monaco-environment", () => {
       state.selectionHandler = handler;
       return { dispose: vi.fn() };
     }),
+    addContentWidget: vi.fn(),
+    removeContentWidget: vi.fn(),
+    layoutContentWidget: vi.fn(),
     setSelection: vi.fn(),
     pushUndoStop: vi.fn(),
     focus: vi.fn(),
@@ -56,6 +62,7 @@ vi.mock("@/editor/monaco-environment", () => {
         create: vi.fn(() => editor),
         createModel: vi.fn(() => model),
         setTheme: vi.fn(),
+        ContentWidgetPositionPreference: { BELOW: 1 },
       },
     },
     setupMonacoEnvironment: vi.fn(),
@@ -106,6 +113,39 @@ describe("MonacoEditor selection", () => {
       state.selectionHandler!({ selection: { isEmpty: () => true } });
     });
     expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("anchors the inline menu content widget at a non-empty selection", () => {
+    const onInlineMenuAnchor = vi.fn();
+    render(<MonacoEditor {...props} onInlineMenuAnchor={onInlineMenuAnchor} />);
+    expect(state.editor!.addContentWidget).toHaveBeenCalledTimes(1);
+    const widget = state.editor!.addContentWidget.mock.calls[0]![0] as {
+      getDomNode(): HTMLElement;
+      getPosition(): { position: { lineNumber: number; column: number } } | null;
+    };
+    expect(widget.getDomNode().getAttribute("data-testid")).toBe("inline-ai-anchor");
+    expect(widget.getPosition()).toBeNull();
+
+    act(() => {
+      state.selectionHandler!({
+        selection: {
+          isEmpty: () => false,
+          getStartPosition: () => ({ lineNumber: 7, column: 3 }),
+          getEndPosition: () => ({ lineNumber: 9, column: 4 }),
+        },
+      });
+    });
+    expect(widget.getPosition()).toMatchObject({
+      position: { lineNumber: 7, column: 3 },
+    });
+    expect(state.editor!.layoutContentWidget).toHaveBeenCalledWith(widget);
+    expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(widget.getDomNode());
+
+    act(() => {
+      state.selectionHandler!({ selection: { isEmpty: () => true } });
+    });
+    expect(widget.getPosition()).toBeNull();
+    expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(null);
   });
 
   it("reveals and selects a whole line range", () => {
