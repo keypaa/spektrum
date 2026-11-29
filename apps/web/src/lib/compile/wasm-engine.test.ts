@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CompileOutcome, WasmEngineLike } from "./wasm-engine";
-import { compileInBrowser } from "./wasm-engine";
+import { compileInBrowser, parseDiagnostics } from "./wasm-engine";
 
 function sampleOutcome(overrides: Partial<CompileOutcome> = {}): CompileOutcome {
   return {
@@ -109,5 +109,25 @@ describe("compileInBrowser", () => {
     );
 
     expect(load).toHaveBeenCalledTimes(1);
+  });
+});
+
+
+describe("parseDiagnostics engine noise", () => {
+  it("collapses repeated identical pdfTeX font-map warnings into one summary", () => {
+    const line = "pdfTeX warning: /bin/busytex (file /texlive/texmf-dist/texmf-var/fonts/map/pdftex.map)";
+    const log = Array.from({ length: 30 }, () => line).join("\n");
+    const diagnostics = parseDiagnostics(log);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]!.severity).toBe("warning");
+    expect(diagnostics[0]!.message).toContain("repeated 30 times");
+    expect(diagnostics[0]!.raw).toBe(line);
+  });
+
+  it("keeps distinct real warnings and errors intact", () => {
+    const diagnostics = parseDiagnostics(
+      "main.tex:12: Overfull \\hbox (3.0pt too wide)\n! Undefined control sequence.",
+    );
+    expect(diagnostics.map((d) => d.severity)).toEqual(["warning", "error"]);
   });
 });

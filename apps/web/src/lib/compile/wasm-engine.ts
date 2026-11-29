@@ -102,6 +102,10 @@ export function parseDiagnostics(
   failed = false,
 ): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
+  // Engine font-map warnings are emitted once per font. Left raw they flood
+  // the Logs panel and push real warnings out of the 200-entry cap, so exact
+  // duplicate lines are folded into one summary diagnostic.
+  const repeats = new Map<string, { count: number; diagnostic: Diagnostic }>();
   for (const raw of log.split("\n")) {
     const line = raw.trimEnd();
     if (!line) continue;
@@ -113,11 +117,23 @@ export function parseDiagnostics(
         ? "warning"
         : "info";
     if (severity === "info" && !located) continue;
+    const key = `${severity}|${line}`;
+    const seen = repeats.get(key);
+    if (seen) {
+      seen.count += 1;
+      continue;
+    }
     const diagnostic: Diagnostic = { severity, message, raw: line };
     if (located?.[1] !== undefined) diagnostic.file = located[1];
     if (located?.[2] !== undefined) diagnostic.line = Number(located[2]) - 1;
+    repeats.set(key, { count: 1, diagnostic });
     diagnostics.push(diagnostic);
     if (diagnostics.length >= 200) break;
+  }
+  for (const { count, diagnostic } of repeats.values()) {
+    if (count > 1) {
+      diagnostic.message += ` (repeated ${count} times)`;
+    }
   }
   if (failed || error) {
     if (!diagnostics.some((d) => d.severity === "error")) {
