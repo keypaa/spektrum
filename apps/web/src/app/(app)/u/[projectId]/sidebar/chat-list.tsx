@@ -17,6 +17,7 @@ import {
   DropdownMenuTrigger,
   Input,
 } from "@spektrum/ui";
+import { TeamChat, type TeamChatMessage } from "./team-chat";
 
 export interface ChatThreadSummary {
   id: string;
@@ -36,11 +37,23 @@ export function ChatList({
   onRename,
   onDelete,
   onRegenerate,
+  teamChatEnabled = false,
+  teamMessages = [],
+  canPostTeamChat = false,
+  teamBusy = false,
+  onSendTeamMessage,
 }: {
   threads: ChatThreadSummary[];
   activeThreadId: string | null;
   aiEnabled: boolean;
   busy?: boolean;
+  /** True only for projects with at least two registered contributors. */
+  teamChatEnabled?: boolean;
+  teamMessages?: TeamChatMessage[];
+  /** Owner/member only — link guests see the section but never a composer. */
+  canPostTeamChat?: boolean;
+  teamBusy?: boolean;
+  onSendTeamMessage?: ((body: string) => void | Promise<void>) | undefined;
   onSelect(thread: ChatThreadSummary): void;
   onRename(thread: ChatThreadSummary, title: string): void;
   onDelete(thread: ChatThreadSummary): void;
@@ -67,6 +80,22 @@ export function ChatList({
 
   return (
     <div className="flex flex-col gap-0.5">
+      {teamChatEnabled ? (
+        <div className="mb-1 flex flex-col gap-1">
+          <div className="px-2 text-[11px] font-medium uppercase tracking-wide text-text-editor-tertiary">
+            Team
+          </div>
+          <TeamChat
+            messages={teamMessages}
+            canPost={canPostTeamChat}
+            busy={teamBusy}
+            onSend={(body) => void onSendTeamMessage?.(body)}
+          />
+          <div className="px-2 pt-1 text-[11px] font-medium uppercase tracking-wide text-text-editor-tertiary">
+            AI chats
+          </div>
+        </div>
+      ) : null}
       {ordered.map((thread) => (
         <div
           key={thread.id}
