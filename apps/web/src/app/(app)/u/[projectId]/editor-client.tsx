@@ -15,6 +15,8 @@ import type {
   DocumentRecord,
   DocumentSummary,
 } from "@/lib/documents";
+import type { ProjectRole } from "@/lib/access";
+import { canUseRoom } from "@/lib/collab-eligibility";
 import {
   createDocumentRequest,
   deleteDocumentRequest,
@@ -123,7 +125,8 @@ export interface EditorClientProps {
   project: { id: string; name: string };
   /** All projects owned by this user, for the sidebar project switcher. */
   projects: Array<{ id: string; name: string }>;
-  documents: DocumentSummary[];
+  /** Full records: room eligibility needs blobKey and content, not just kind. */
+  documents: DocumentRecord[];
   initialDocument: DocumentRecord | null;
   /** The project's main file path (for the compile request). */
   mainFilePath?: string;
@@ -145,6 +148,12 @@ export interface EditorClientProps {
   canManage?: boolean;
   /** Awareness presence from Task 9 (placeholder until then). */
   participants?: Array<{ name: string; colour: string }>;
+  /** Project is link-shared or has at least one member row (RSC-computed). */
+  collabEnabled: boolean;
+  /** Resolved project role; `viewer` is read-only even inside a room. */
+  role: ProjectRole;
+  /** True for a viewer principal, passed down by the RSC. */
+  readOnly: boolean;
   aiEnabled: boolean;
 }
 
@@ -162,6 +171,9 @@ export function EditorClient({
   user,
   canManage = false,
   participants = [],
+  collabEnabled,
+  role,
+  readOnly,
   aiEnabled,
 }: EditorClientProps): ReactElement {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -203,7 +215,7 @@ export function EditorClient({
   const [activeSection, setActiveSection] = useState<"files" | "chats">("files");
   const [view, setView] = useState<ViewVisibility>(DEFAULT_VIEW);
   const layout = layoutForView(view);
-  const [docs, setDocs] = useState<DocumentSummary[]>(documents);
+  const [docs, setDocs] = useState<DocumentRecord[]>(documents);
   const [buffer, setBuffer] = useState(initialDocument?.content ?? "");
   const outline = useMemo(() => parseOutline(buffer), [buffer]);
   const [baseline, setBaseline] = useState(initialDocument?.updatedAt ?? "");
@@ -308,6 +320,12 @@ export function EditorClient({
 
   const activePath = tabs.active;
   const activeDoc = docs.find((d) => d.path === activePath) ?? null;
+  // Decision 21: gate on the full active record (blobKey and content), never
+  // on DocumentSummary.kind alone — an inline .tex and a blob-backed .tex
+  // share the same kind. Task 9 mounts useCollabDocument at this branch; for
+  // now the legacy autosave stays active only on the non-collab path.
+  const collabMode =
+    collabEnabled && activeDoc && canUseRoom(activeDoc) ? "collab" : "legacy";
   // Binary documents have no editor buffer: PDFs go to the canvas viewer and
   // images to an <img>, instead of Monaco showing an empty document.
   const preview =
@@ -351,6 +369,9 @@ export function EditorClient({
     getDocumentRequest(project.id, activePath)
       .then((doc) => {
         if (cancelled) return;
+        // Keep the authoritative full record for room eligibility: a tab's
+        // summary cannot distinguish an inline .tex from a blob-backed one.
+        setDocs((prev) => prev.map((d) => (d.path === activePath ? doc : d)));
         const editedSince = (editorRef.current?.getValue() ?? "") !== valueAtStart;
         if (!editedSince) {
           setBuffer(doc.content ?? "");
@@ -386,7 +407,10 @@ export function EditorClient({
 
   const autosave = useAutosave({
     projectId: project.id,
-    documentId: preview ? "" : activeDoc?.id ?? "",
+    // Room-backed documents move to useCollabDocument in Task 9. Leaving the
+    // id empty makes useAutosave's send() a no-op, so a stale legacy save
+    // cannot clobber merged Y.Text. Solo projects keep the existing path.
+    documentId: collabMode === "collab" || preview ? "" : activeDoc?.id ?? "",
     // The editor is the source of truth for the live buffer; React state lags
     // a render behind it, and an unload-flush cannot afford that lag.
     getValue: () => editorRef.current?.getValue() ?? bufferRef.current,
@@ -768,6 +792,7 @@ export function EditorClient({
       .then((doc) => {
         setBuffer(doc.content ?? "");
         setBaseline(doc.updatedAt);
+        setDocs((prev) => prev.map((d) => (d.path === activePath ? doc : d)));
         editorRef.current?.loadValue(doc.content ?? "");
       })
       .catch(() => undefined);
@@ -813,7 +838,7 @@ export function EditorClient({
   const paths = docs.map((d) => d.path);
   const tabDocs = tabs.open
     .map((path) => docs.find((d) => d.path === path))
-    .filter((d): d is DocumentSummary => Boolean(d));
+    .filter((d): d is DocumentRecord => Boolean(d));
 
   // Replace the editor's content without re-triggering autosave (used when a
   // document is loaded or a conflict is resolved).
@@ -912,10 +937,7 @@ export function EditorClient({
       create: async (path) => {
         const doc = await createDocumentRequest(project.id, path);
         setDocs((prev) =>
-          [
-            ...prev.filter((d) => d.path !== doc.path),
-            { id: doc.id, path: doc.path, kind: doc.kind, updatedAt: doc.updatedAt },
-          ].sort(byPath),
+          [...prev.filter((d) => d.path !== doc.path), doc].sort(byPath),
         );
         // Leave the buffer alone: the new file is opened explicitly (the row
         // click), which loads it from the server with the saved content.
@@ -1004,7 +1026,14 @@ export function EditorClient({
             ...prev.filter(
               (doc) => !result.documents.some((added) => added.path === doc.path),
             ),
-            ...result.documents,
+            // Uploads come back as summaries. Until the RSC refresh supplies
+            // the full records, treat them as non-collaborative (a blob-backed
+            // .tex must never open a room). The load refresh corrects this.
+            ...result.documents.map((doc) => ({
+              ...doc,
+              content: null,
+              blobKey: "pending-upload",
+            })),
           ].sort(byPath),
         );
         afterMutation();
@@ -1277,6 +1306,7 @@ export function EditorClient({
         {view.code ? (
         <div
           data-testid="editor-area-placeholder"
+          data-mode={collabMode}
           className="relative min-h-0 flex-1 overflow-hidden bg-bg-code"
         >
           {preview ? (
@@ -1310,8 +1340,9 @@ export function EditorClient({
               preferences={preferences}
               // Nothing is editable until this document's content has been
               // loaded; typing into the empty placeholder would replace the
-              // real file with what was typed.
-              readOnly={activePath !== loadedPath}
+              // real file with what was typed. Viewers stay read-only even
+              // after they connect to a room (the server enforces it too).
+              readOnly={activePath !== loadedPath || readOnly || role === "viewer"}
               onChange={onBufferChange}
               onCursorChange={onCursor}
               onSelectionChange={(range) => {

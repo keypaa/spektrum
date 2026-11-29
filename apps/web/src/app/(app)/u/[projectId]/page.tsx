@@ -3,7 +3,7 @@ import { headers } from "next/headers";
 import { eq } from "drizzle-orm";
 import type { ReactElement } from "react";
 import { db } from "@spektrum/db";
-import { users } from "@spektrum/db/schema";
+import { projectMembers, users } from "@spektrum/db/schema";
 import { ForbiddenError, UnauthorizedError } from "@/auth/session";
 import { getLlmKeyStatus } from "@/auth/llm-key";
 import { loadWebEnv } from "@spektrum/shared/env";
@@ -46,6 +46,23 @@ export default async function EditorPage({
 
   const project = await getProjectAccessible(principal!, projectId, claims);
   if (!project) notFound();
+
+  // Decision 9: rooms are lazy — a solo project keeps the legacy autosave path.
+  // Link mode already grants shared access; an invited-only project needs at
+  // least one project_members row. Short-circuiting link mode avoids an extra
+  // query for link guests (who have no users-by-id profile lookup either).
+  let collabEnabled = project.generalAccess === "link";
+  if (!collabEnabled) {
+    const [member] = await db
+      .select({ userId: projectMembers.userId })
+      .from(projectMembers)
+      .where(eq(projectMembers.projectId, projectId))
+      .limit(1);
+    collabEnabled = Boolean(member);
+  }
+  // The role comes from requireProjectAccess above, which resolves it from the
+  // request's principal. A viewer may watch a room but never mutate it.
+  const readOnly = role === "viewer";
 
   const documents = await listDocumentRecords(projectId);
   // Initial document: ?p= if it exists, else the main document's path, else
@@ -119,6 +136,9 @@ export default async function EditorPage({
       }
       user={user}
       canManage={role === "owner"}
+      collabEnabled={collabEnabled}
+      role={role}
+      readOnly={readOnly}
       aiEnabled={aiEnabled}
     />
   );

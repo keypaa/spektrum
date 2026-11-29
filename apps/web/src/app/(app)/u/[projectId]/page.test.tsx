@@ -15,6 +15,8 @@ const state = vi.hoisted(() => ({
   redirects: [] as string[],
   keyStatusCalls: [] as string[],
   dbSelectCalls: 0,
+  generalAccess: "link" as "link" | "invited",
+  memberRows: [] as Array<{ userId: string }>,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -47,7 +49,7 @@ vi.mock("@/lib/projects", () => ({
   getProjectAccessible: vi.fn(async (_principal: unknown, _projectId: string, claims: unknown) => {
     state.projectClaims.push(claims);
     return {
-      id: PROJECT_ID, name: "Shared Project", mainDocumentId: "doc-1", generalAccess: "link",
+      id: PROJECT_ID, name: "Shared Project", mainDocumentId: "doc-1", generalAccess: state.generalAccess,
     };
   }),
   listAccessibleProjects: vi.fn(async () => [{ id: PROJECT_ID, name: "Shared Project" }]),
@@ -69,17 +71,36 @@ vi.mock("@spektrum/shared/env", async (io) => ({
   ...(await io<typeof import("@spektrum/shared/env")>()),
   loadWebEnv: () => ({ llmApiKey: "" }),
 }));
-vi.mock("@spektrum/db", () => ({
-  db: {
-    select: () => {
-      state.dbSelectCalls += 1;
-      return { from: () => ({ where: () => ({ limit: async () => [{ name: "Ada Lovelace" }] }) }) };
+vi.mock("@spektrum/db", async () => {
+  const { projectMembers } = await import("@spektrum/db/schema");
+  return {
+    db: {
+      select: () => {
+        state.dbSelectCalls += 1;
+        return {
+          from: (table: unknown) => ({
+            where: () => ({
+              limit: async () =>
+                table === projectMembers
+                  ? state.memberRows
+                  : [{ name: "Ada Lovelace" }],
+            }),
+          }),
+        };
+      },
     },
-  },
-}));
+  };
+});
 
 vi.mock("./editor-client", () => ({
-  EditorClient: (props: { user: { name: string; email?: string }; documents: Array<{ content: string | null }>; aiEnabled: boolean }) => (
+  EditorClient: (props: {
+    user: { name: string; email?: string };
+    documents: Array<{ content: string | null }>;
+    aiEnabled: boolean;
+    role: string;
+    readOnly: boolean;
+    collabEnabled: boolean;
+  }) => (
     <div
       data-testid="editor-client"
       data-user={props.user.name}
@@ -87,6 +108,9 @@ vi.mock("./editor-client", () => ({
       data-documents={props.documents.length}
       data-content={props.documents[0]?.content ?? ""}
       data-ai={String(props.aiEnabled)}
+      data-role={props.role}
+      data-read-only={String(props.readOnly)}
+      data-collab={String(props.collabEnabled)}
     />
   ),
 }));
@@ -110,6 +134,8 @@ beforeEach(() => {
   state.redirects = [];
   state.keyStatusCalls = [];
   state.dbSelectCalls = 0;
+  state.generalAccess = "link";
+  state.memberRows = [];
 });
 
 describe("EditorPage", () => {
@@ -145,5 +171,44 @@ describe("EditorPage", () => {
   it("forbidden principal does not see the editor", async () => {
     state.role = "none";
     await expect(page()).rejects.toThrow("NOT_FOUND");
+  });
+
+  it("RSC passes role and readOnly from the resolved principal", async () => {
+    state.principal = { kind: "user", id: "u1", role: "member" };
+    state.role = "owner";
+    let markup = renderToStaticMarkup(await page());
+    expect(markup).toContain('data-role="owner"');
+    expect(markup).toContain('data-read-only="false"');
+
+    // A member whose project role is viewer is read-only in the editor.
+    state.principal = { kind: "user", id: "u2", role: "member" };
+    state.role = "viewer";
+    markup = renderToStaticMarkup(await page());
+    expect(markup).toContain('data-role="viewer"');
+    expect(markup).toContain('data-read-only="true"');
+  });
+
+  it("RSC passes collabEnabled true in link mode without a member row", async () => {
+    const markup = renderToStaticMarkup(await page());
+    expect(markup).toContain('data-collab="true"');
+    // Link mode short-circuits the project_members lookup; a guest also has no
+    // users-by-id profile lookup to make.
+    expect(state.dbSelectCalls).toBe(0);
+  });
+
+  it("RSC passes collabEnabled true when a member row exists in invited mode", async () => {
+    state.generalAccess = "invited";
+    state.memberRows = [{ userId: "u2" }];
+    state.principal = { kind: "user", id: "u1", role: "owner" };
+    const markup = renderToStaticMarkup(await page());
+    expect(markup).toContain('data-collab="true"');
+  });
+
+  it("RSC passes collabEnabled false in invited mode with no member rows", async () => {
+    state.generalAccess = "invited";
+    state.memberRows = [];
+    state.principal = { kind: "user", id: "u1", role: "owner" };
+    const markup = renderToStaticMarkup(await page());
+    expect(markup).toContain('data-collab="false"');
   });
 });

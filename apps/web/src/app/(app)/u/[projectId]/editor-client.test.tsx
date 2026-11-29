@@ -17,6 +17,7 @@ vi.mock("next/navigation", () => ({
 // module into the test.
 const state = vi.hoisted(() => ({
   selectionHandler: null as null | ((range: unknown) => void),
+  monacoProps: null as Record<string, unknown> | null,
   revealRange: vi.fn(),
   composerProps: null as Record<string, unknown> | null,
   flush: vi.fn(async () => undefined),
@@ -42,6 +43,7 @@ vi.mock("next/dynamic", () => ({
         return <div data-testid="pdf-viewer" />;
       }
       state.selectionHandler = props.onSelectionChange as (range: unknown) => void;
+      state.monacoProps = props;
       useImperativeHandle(ref, () => ({ revealRange: state.revealRange }));
       return <div data-testid="monaco-editor" />;
     }),
@@ -71,7 +73,7 @@ vi.mock("@/lib/render-client", () => ({
 }));
 
 import { EditorClient } from "./editor-client";
-import type { DocumentRecord, DocumentSummary } from "@/lib/documents";
+import type { DocumentRecord } from "@/lib/documents";
 import {
   createLocalPdfUrl,
   getLocalPdfBytes,
@@ -81,20 +83,34 @@ afterEach(cleanup);
 
 beforeEach(() => {
   localStorage.clear();
+  // Tabs are written to the URL by the shell; jsdom keeps the URL between
+  // tests, so a stale ?p= would open another tab on the next render.
+  window.history.replaceState(null, "", "/");
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response("{}", { status: 200 })),
   );
 });
 
-const DOCS: DocumentSummary[] = [
-  { id: "d1", path: "main.tex", kind: "tex", updatedAt: "2026-11-12T10:00:00.000Z" },
+// Full records: EditorClient now receives blobKey/content so it can decide
+// room eligibility without relying on DocumentSummary.kind.
+const DOCS: DocumentRecord[] = [
+  {
+    id: "d1",
+    path: "main.tex",
+    kind: "tex",
+    updatedAt: "2026-11-12T10:00:00.000Z",
+    content: "\\documentclass{article}",
+    blobKey: null,
+  },
 ];
 
-const DOC: DocumentRecord = { ...DOCS[0]!, content: "\\documentclass{article}" };
+const DOC: DocumentRecord = DOCS[0]!;
 
-function renderShell(overrides: Partial<React.ComponentProps<typeof EditorClient>> = {}) {
-  return render(
+type ShellProps = Partial<React.ComponentProps<typeof EditorClient>>;
+
+function editorTree(overrides: ShellProps = {}) {
+  return (
     <PreferencesProvider initial={DEFAULT_PREFERENCES}>
       <EditorClient
         project={{ id: "p1", name: "My Project" }}
@@ -106,10 +122,21 @@ function renderShell(overrides: Partial<React.ComponentProps<typeof EditorClient
         initialDocument={DOC}
         user={{ name: "Keylhan Paumard", email: "owner@spektrum.local" }}
         aiEnabled
+        collabEnabled={false}
+        role="owner"
+        readOnly={false}
         {...overrides}
       />
-    </PreferencesProvider>,
+    </PreferencesProvider>
   );
+}
+
+function renderShell(overrides: ShellProps = {}) {
+  return render(editorTree(overrides));
+}
+
+function collabMode(): string | null {
+  return screen.getByTestId("editor-area-placeholder").getAttribute("data-mode");
 }
 
 describe("EditorClient selection wiring", () => {
@@ -173,11 +200,13 @@ describe("EditorClient", () => {
   });
 
   it("opens an uploaded PDF in the viewer instead of an empty code editor", async () => {
-    const pdf: DocumentSummary = {
+    const pdf: DocumentRecord = {
       id: "d2",
       path: "paper.pdf",
       kind: "img",
       updatedAt: "2026-11-12T10:00:00.000Z",
+      content: null,
+      blobKey: "p1/paper.pdf",
     };
     renderShell({ documents: [...DOCS, pdf] });
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
@@ -393,31 +422,21 @@ describe("EditorClient", () => {
     ).toBe("blob:old-project-pdf");
 
     rerender(
-      <PreferencesProvider initial={DEFAULT_PREFERENCES}>
-        <EditorClient
-          project={{ id: "p2", name: "Other Project" }}
-          projects={[
-            { id: "p1", name: "My Project" },
-            { id: "p2", name: "Other Project" },
-          ]}
-          documents={DOCS}
-          initialDocument={DOC}
-          mainFilePath="main.tex"
-          initialRender={{
-            isCurrent: true,
-            status: "ok",
-            revision: "c".repeat(64),
-            pdfUrl: "/other-project.pdf",
-            lastOkRevision: "c".repeat(64),
-            mainFile: "main.tex",
-            durationMs: 5,
-            diagnostics: [],
-            stats: null,
-          }}
-          user={{ name: "Keylhan Paumard", email: "owner@spektrum.local" }}
-          aiEnabled
-        />
-      </PreferencesProvider>,
+      editorTree({
+        project: { id: "p2", name: "Other Project" },
+        mainFilePath: "main.tex",
+        initialRender: {
+          isCurrent: true,
+          status: "ok",
+          revision: "c".repeat(64),
+          pdfUrl: "/other-project.pdf",
+          lastOkRevision: "c".repeat(64),
+          mainFile: "main.tex",
+          durationMs: 5,
+          diagnostics: [],
+          stats: null,
+        },
+      }),
     );
 
     await waitFor(() =>
@@ -436,5 +455,74 @@ describe("EditorClient share wiring", () => {
     expect(
       screen.getByRole("dialog", { name: 'Share "My Project"' }),
     ).toBeTruthy();
+  });
+});
+
+describe("EditorClient collaboration path selection", () => {
+  it("selects the collab path for an eligible full document when collabEnabled", () => {
+    // DOC is a fresh inline .tex: blobKey null and kind tex.
+    renderShell({ collabEnabled: true });
+    expect(collabMode()).toBe("collab");
+  });
+
+  it("keeps the legacy path for an eligible document when collabEnabled is false", () => {
+    renderShell({ collabEnabled: false });
+    expect(collabMode()).toBe("legacy");
+  });
+
+  it("keeps the legacy path for a blob-backed .tex even when collabEnabled", async () => {
+    const blobDoc: DocumentRecord = {
+      ...DOC,
+      content: null,
+      blobKey: "p1/main.tex",
+    };
+    renderShell({
+      collabEnabled: true,
+      documents: [blobDoc],
+      initialDocument: blobDoc,
+    });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(collabMode()).toBe("legacy");
+  });
+
+  it("keeps the legacy path for an image document even when collabEnabled", async () => {
+    const image: DocumentRecord = {
+      id: "d2",
+      path: "paper.pdf",
+      kind: "img",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+      content: null,
+      blobKey: "p1/paper.pdf",
+    };
+    renderShell({
+      collabEnabled: true,
+      documents: [...DOCS, image],
+      initialDocument: image,
+    });
+    expect(await screen.findByTestId("pdf-viewer")).toBeTruthy();
+    expect(collabMode()).toBe("legacy");
+  });
+
+  it("uses the full record of the active document, not DocumentSummary.kind alone", async () => {
+    // The tab strip's summary says "tex"; the full active record is what
+    // decides eligibility. Switching to a blob-backed .tex must select legacy.
+    const blobDoc: DocumentRecord = {
+      ...DOC,
+      content: null,
+      blobKey: "p1/main.tex",
+    };
+    renderShell({
+      collabEnabled: true,
+      documents: [blobDoc],
+      initialDocument: blobDoc,
+    });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(collabMode()).toBe("legacy");
+  });
+
+  it("makes Monaco read-only for a viewer principal", async () => {
+    renderShell({ role: "viewer", readOnly: true });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(state.monacoProps?.readOnly).toBe(true);
   });
 });
