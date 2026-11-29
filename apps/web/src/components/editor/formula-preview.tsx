@@ -103,11 +103,11 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => escapes[char] ?? char);
 }
 
-function renderMath(source: string): string {
+function renderMath(source: string, displayMode: boolean): string {
   try {
     return katex.renderToString(source, {
       throwOnError: true,
-      displayMode: true,
+      displayMode,
     });
   } catch {
     // Malformed input must never break the editor shell: show the raw source
@@ -119,10 +119,19 @@ function renderMath(source: string): string {
 export interface FormulaPreviewProps {
   source: string;
   onClose(): void;
+  /** Passed through from `mathAtCursor`; inline `$...$` renders inline. */
+  displayMode?: boolean;
 }
 
-export function FormulaPreview({ source, onClose }: FormulaPreviewProps) {
-  const html = useMemo(() => renderMath(source), [source]);
+export function FormulaPreview({
+  source,
+  onClose,
+  displayMode = true,
+}: FormulaPreviewProps) {
+  const html = useMemo(
+    () => renderMath(source, displayMode),
+    [source, displayMode],
+  );
   return (
     <div
       data-testid="formula-preview"

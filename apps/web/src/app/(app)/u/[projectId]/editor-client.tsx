@@ -103,7 +103,10 @@ import {
 } from "@spektrum/ui/icons";
 import { FileDropOverlay } from "@/components/upload/file-drop-overlay";
 import { parseOutline } from "@/lib/outline";
-import { setLatexCompletionDocuments } from "@/editor/latex-completions";
+import {
+  setActiveLatexCompletionProject,
+  setLatexCompletionDocuments,
+} from "@/editor/latex-completions";
 import {
   FormulaPreview,
   mathAtCursor,
@@ -280,10 +283,12 @@ export function EditorClient({
   // Completions read the current project's labels/macros from a stable
   // module-level source (the Monaco provider outlives individual mounts).
   useEffect(() => {
+    setActiveLatexCompletionProject(project.id);
     setLatexCompletionDocuments(
+      project.id,
       docs.map((doc) => ({ path: doc.path, content: doc.content ?? null })),
     );
-  }, [docs]);
+  }, [docs, project.id]);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -754,7 +759,10 @@ export function EditorClient({
   // Floating formula preview: recompute after a short debounce on cursor
   // moves. A reconnecting room is still rebinding Y.Text into Monaco, so a
   // formula read mid-rebind would be stale and must not be shown.
-  const [formula, setFormula] = useState<string | null>(null);
+  const [formula, setFormula] = useState<{
+    source: string;
+    displayMode: boolean;
+  } | null>(null);
   const [formulaDismissed, setFormulaDismissed] = useState(false);
   const formulaTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onFormulaCursor = useCallback(
@@ -768,11 +776,19 @@ export function EditorClient({
       // Programmatic swaps (a Yjs rebind or a document load) move the caret
       // with no user intent; never open a card for the previous file's math.
       if (activePathRef.current !== loadedPathRef.current) return;
-      const text = editorRef.current?.getValue() ?? bufferRef.current;
-      const offset = offsetAt(text, position.lineNumber, position.column);
       formulaTimer.current = setTimeout(() => {
-        const math = mathAtCursor(text, offset);
-        setFormula(math?.source ?? null);
+        // A remote Y.Text edit can land during the debounce without a cursor
+        // event; read the live value (and recompute the offset) at fire time.
+        const text = editorRef.current?.getValue() ?? bufferRef.current;
+        const math = mathAtCursor(
+          text,
+          offsetAt(text, position.lineNumber, position.column),
+        );
+        setFormula(
+          math
+            ? { source: math.source, displayMode: math.displayMode }
+            : null,
+        );
       }, 120);
     },
     [collabMode, collab.status],
@@ -784,6 +800,8 @@ export function EditorClient({
     [],
   );
   useEffect(() => {
+    // A timer scheduled for the previous document must not repaint its math.
+    if (formulaTimer.current) clearTimeout(formulaTimer.current);
     setFormula(null);
     setFormulaDismissed(false);
   }, [activePath]);
@@ -1770,7 +1788,8 @@ export function EditorClient({
           {formula && !formulaDismissed && !preview ? (
             <div className="absolute right-3 top-3 z-20 max-w-[80%]">
               <FormulaPreview
-                source={formula}
+                source={formula.source}
+                displayMode={formula.displayMode}
                 onClose={() => setFormulaDismissed(true)}
               />
             </div>

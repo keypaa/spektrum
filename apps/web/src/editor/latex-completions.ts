@@ -12,18 +12,28 @@ export interface CompletionDocument {
 
 export type ProjectDocumentsSource = () => readonly CompletionDocument[];
 
-let currentDocuments: readonly CompletionDocument[] = [];
+const documentsByProject = new Map<string, readonly CompletionDocument[]>();
+let activeProjectId: string | null = null;
 
-/** The editor shell publishes the open project's documents here on every
- *  change. The getter stays stable across editor remounts and Yjs rebinds. */
+/** The editor shell publishes each project's documents here. Keeping them in
+ *  per-project slots means a late effect from an unmounted island cannot
+ *  replace another project's suggestions. */
 export function setLatexCompletionDocuments(
+  projectId: string,
   documents: readonly CompletionDocument[],
 ): void {
-  currentDocuments = documents;
+  documentsByProject.set(projectId, documents);
+}
+
+/** Only the currently open project's documents feed completions. */
+export function setActiveLatexCompletionProject(projectId: string): void {
+  activeProjectId = projectId;
 }
 
 export function getProjectDocuments(): readonly CompletionDocument[] {
-  return currentDocuments;
+  return activeProjectId === null
+    ? []
+    : (documentsByProject.get(activeProjectId) ?? []);
 }
 
 export interface LatexCompletionsRegistration {
@@ -130,9 +140,17 @@ export function registerLatexCompletions(
     triggerCharacters: ["\\", "{"],
     provideCompletionItems: (model, position) => {
       const word = model.getWordUntilPosition(position);
+      // Monaco's word pattern excludes "\": after typing "\sec" the word is
+      // "sec" and starts at column 2. Extend the replacement range over the
+      // backslash so every insertText (which begins with "\") is not doubled.
+      const line = model.getLineContent(position.lineNumber) ?? "";
+      const startColumn =
+        word.startColumn > 1 && line[word.startColumn - 2] === "\\"
+          ? word.startColumn - 1
+          : word.startColumn;
       const range = {
         startLineNumber: position.lineNumber,
-        startColumn: word.startColumn,
+        startColumn,
         endLineNumber: position.lineNumber,
         endColumn: position.column,
       };

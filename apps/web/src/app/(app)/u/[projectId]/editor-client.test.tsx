@@ -1335,4 +1335,55 @@ describe("EditorClient formula preview", () => {
     await settle();
     expect(screen.queryByTestId("formula-preview")).toBeNull();
   });
+
+  it("cancels a pending preview when the active document changes", async () => {
+    const plain: DocumentRecord = {
+      ...DOC,
+      id: "d2",
+      path: "notes.tex",
+      content: "Just prose.",
+    };
+    fetchStub.mockImplementation(
+      async () => new Response(JSON.stringify({ document: plain }), { status: 200 }),
+    );
+    await mountMath({ documents: [mathDoc, plain] });
+
+    moveCursor(3, 8);
+    fireEvent.click(screen.getByText("notes.tex"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(state.monacoProps?.path).toBe("notes.tex");
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+  });
+
+  it("uses the current buffer when the timer fires", async () => {
+    await mountMath();
+    moveCursor(3, 8);
+
+    // A peer rewrites the Y.Text without moving the caret; no cursor event
+    // follows, so the debounced callback must read the new text itself.
+    remoteYTextEdit("All plain prose now.");
+    await settle();
+
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+  });
+
+  it("uses the math span's display mode", async () => {
+    await mountMath();
+
+    moveCursor(6, 12);
+    await settle();
+    expect(
+      screen.getByTestId("formula-preview").querySelector(".katex-display"),
+    ).toBeNull();
+
+    moveCursor(3, 8);
+    await settle();
+    expect(
+      screen.getByTestId("formula-preview").querySelector(".katex-display"),
+    ).toBeTruthy();
+  });
 });

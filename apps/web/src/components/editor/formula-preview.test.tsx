@@ -82,4 +82,19 @@ describe("FormulaPreview", () => {
     expect(fallback.textContent).toContain("\\frac{");
     expect(document.querySelector(".katex")).toBeNull();
   });
+
+  it("renders inline math without the display wrapper", () => {
+    const { container } = render(
+      <FormulaPreview source="x + y" displayMode={false} onClose={vi.fn()} />,
+    );
+    expect(container.querySelector(".katex")).toBeTruthy();
+    expect(container.querySelector(".katex-display")).toBeNull();
+  });
+
+  it("renders display math with the display wrapper", () => {
+    const { container } = render(
+      <FormulaPreview source="x + y" displayMode onClose={vi.fn()} />,
+    );
+    expect(container.querySelector(".katex-display")).toBeTruthy();
+  });
 });
