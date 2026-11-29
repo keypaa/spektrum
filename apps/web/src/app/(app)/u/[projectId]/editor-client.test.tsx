@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFERENCES } from "@spektrum/shared/preferences";
 import { PreferencesProvider } from "@/components/preferences-provider";
+import * as Y from "yjs";
+import { ROOM_TEXT_KEY } from "@/lib/collab-room";
 
 // The client shell refreshes the RSC tree after a mutation; jsdom has no app
 // router, so stub the one hook it uses.
@@ -25,6 +27,10 @@ const state = vi.hoisted(() => ({
   schedule: vi.fn(),
   autosaveOptions: null as Record<string, unknown> | null,
   pdfViewerProps: null as Record<string, unknown> | null,
+  acceptResult: null as unknown,
+  loadValue: vi.fn(),
+  /** The Y.Text the fake binding observes; edits here stand in for peers. */
+  ytext: null as Y.Text | null,
 }));
 
 // The realtime hook is mocked at the module boundary: the shell only decides
@@ -34,7 +40,7 @@ const collab = vi.hoisted(() => ({
   awareness: null as unknown,
   status: "connected",
   participants: [] as Array<{ name: string; colour: string }>,
-  getText: vi.fn(() => ""),
+  getText: vi.fn(() => state.ytext?.toString() ?? ""),
   loadText: vi.fn(),
   writeText: vi.fn(),
   applyHunks: vi.fn(),
@@ -74,7 +80,7 @@ vi.mock("next/dynamic", () => ({
       useImperativeHandle(ref, () => ({
         revealRange: state.revealRange,
         getValue: () => String(state.monacoProps?.value ?? ""),
-        loadValue: vi.fn(),
+        loadValue: state.loadValue,
         applyHunks: vi.fn(),
       }));
       return <div data-testid="monaco-editor" />;
@@ -133,7 +139,14 @@ vi.mock("./composer/diff-widget", () => ({
     part: { id: string };
     onAccept: (part: unknown) => Promise<unknown>;
   }) => (
-    <button type="button" onClick={() => void props.onAccept(props.part)}>
+    <button
+      type="button"
+      onClick={() => {
+        void props.onAccept(props.part).then((result) => {
+          state.acceptResult = result;
+        });
+      }}
+    >
       Accept diff
     </button>
   ),
@@ -169,6 +182,15 @@ beforeEach(() => {
   collab.writeText.mockClear();
   chat.parts = [];
   chat.setDiffStatus.mockClear();
+  state.acceptResult = null;
+  state.loadValue.mockClear();
+  // A real Y.Text stands in for the room document. Its observer is the fake
+  // binding's remote → Monaco path: a peer edit lands in Y.Text, which pushes
+  // the merged text through Monaco's onChange exactly as MonacoBinding does.
+  state.ytext = new Y.Doc().getText(ROOM_TEXT_KEY);
+  state.ytext.observe(() => {
+    state.changeHandler?.(state.ytext?.toString() ?? "");
+  });
   // Tabs are written to the URL by the shell; jsdom keeps the URL between
   // tests, so a stale ?p= would open another tab on the next render.
   window.history.replaceState(null, "", "/");
@@ -221,6 +243,13 @@ function renderShell(overrides: ShellProps = {}) {
 
 function collabMode(): string | null {
   return screen.getByTestId("editor-area-placeholder").getAttribute("data-mode");
+}
+
+/** A peer writes into Y.Text; the fake binding forwards it to Monaco. */
+function remoteYTextEdit(text: string): void {
+  const ytext = state.ytext;
+  if (!ytext) throw new Error("no fake Y.Text");
+  act(() => ytext.insert(ytext.length, text));
 }
 
 describe("EditorClient selection wiring", () => {
@@ -644,9 +673,10 @@ describe("EditorClient collaboration path selection", () => {
 
   it("remote Y.Text change updates Monaco without scheduling a legacy save", async () => {
     collab.status = "connected";
-    renderShell({ collabEnabled: true });
+    const doc = { ...DOC, content: "" };
+    renderShell({ collabEnabled: true, documents: [doc], initialDocument: doc });
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
-    act(() => state.changeHandler!("a peer typed this"));
+    remoteYTextEdit("a peer typed this");
     expect(state.schedule).not.toHaveBeenCalled();
     expect(state.monacoProps?.value).toBe("a peer typed this");
   });
@@ -657,13 +687,14 @@ describe("EditorClient collaboration path selection", () => {
     vi.useFakeTimers();
     compile.start.mockClear();
 
-    act(() => state.changeHandler!("remote remote"));
+    remoteYTextEdit("remote remote");
     expect(compile.start).not.toHaveBeenCalled();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
     });
     expect(compile.start).toHaveBeenCalledTimes(1);
 
+    // A local Monaco edit follows the same debounced path.
     act(() => state.changeHandler!("local local"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(400);
@@ -724,6 +755,117 @@ describe("EditorClient collaboration path selection", () => {
     await userEvent.click(screen.getByRole("button", { name: "Invite" }));
     const dialog = screen.getByRole("dialog", { name: 'Share "My Project"' });
     expect(dialog.querySelectorAll('[data-testid="presence-avatar"]')).toHaveLength(1);
+  });
+
+  it("never pushes fetched DB content into Monaco while loading a room document", async () => {
+    const notes: DocumentRecord = {
+      id: "d2",
+      path: "notes.tex",
+      kind: "tex",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+      content: "stale DB text",
+      blobKey: null,
+    };
+    fetchStub.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ document: notes }), { status: 200 }),
+    );
+    renderShell({ collabEnabled: true, documents: [DOC, notes] });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    await userEvent.click(screen.getByText("notes.tex"));
+    await waitFor(() => expect(state.monacoProps?.path).toBe("notes.tex"));
+    // Wait until the GET's .then has actually run (the baseline advances there).
+
+    await waitFor(() =>
+      expect(
+        (state.autosaveOptions?.getBaseline as () => string)(),
+      ).toBe(notes.updatedAt),
+    );
+    // The binding, not the GET, supplies the text. loadValue would make the
+    // DB a second writer and could clobber a peer edit that arrived mid-GET.
+    expect(state.loadValue).not.toHaveBeenCalled();
+    expect(collab.options?.documentId).toBe("d2");
+  });
+
+  it("never pushes conflict-reload DB content into Monaco inside a room", async () => {
+    const conflicted: DocumentRecord = {
+      ...DOC,
+      content: "stale DB conflict text",
+      updatedAt: "2026-11-29T01:00:00.000Z",
+    };
+    fetchStub.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ document: conflicted }), { status: 200 }),
+    );
+    renderShell({ collabEnabled: true });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    act(() => {
+      compile.emit?.({
+        event: "conflict",
+        documentId: "d1",
+        revision: "r1",
+      });
+    });
+    await waitFor(() =>
+      expect(
+        (state.autosaveOptions?.getBaseline as () => string)(),
+      ).toBe(conflicted.updatedAt),
+    );
+    expect(state.loadValue).not.toHaveBeenCalled();
+    expect(state.monacoProps?.value).toBe(DOC.content);
+  });
+
+  it("rejects non-active-document hunks in a collab project instead of saving them", async () => {
+    const notes: DocumentRecord = {
+      id: "d2",
+      path: "notes.tex",
+      kind: "tex",
+      updatedAt: "2026-11-29T00:00:00.000Z",
+      content: "old line\n",
+      blobKey: null,
+    };
+    chat.parts = [
+      {
+        type: "diff",
+        id: "part2",
+        messageId: "m2",
+        status: "pending",
+        proposal: {
+          path: "notes.tex",
+          kind: "replace",
+          hunks: [
+            {
+              oldStart: 1,
+              oldLines: 1,
+              newStart: 1,
+              newLines: 1,
+              lines: ["-old line", "+new line"],
+            },
+          ],
+          originalHash: "unused",
+          proposedContent: "new line\n",
+          reason: "test",
+        },
+      },
+    ];
+    renderShell({ collabEnabled: true, documents: [DOC, notes] });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Accept diff" }));
+
+    expect(state.acceptResult).toMatchObject({ ok: false });
+    expect(String((state.acceptResult as { error?: string }).error)).toMatch(
+      /open the file first/i,
+    );
+    expect(collab.applyHunks).not.toHaveBeenCalled();
+    const documentPatches = fetchStub.mock.calls.filter(
+      ([url, init]) =>
+        String(url).includes("/documents/") &&
+        (init as RequestInit | undefined)?.method === "PATCH",
+    );
+    expect(documentPatches).toHaveLength(0);
   });
 
   it("keeps solo-project autosave editable and unsaved edits scheduled", async () => {

@@ -415,22 +415,109 @@ describe("useCollabDocument", () => {
     const p = provider();
     expect(screen.getByTestId("status").textContent).toBe("reconnecting");
 
+    // A socket opening is not a completed handshake: the server still has to
+    // send its sync step, so the hook stays "reconnecting".
     act(() => p.emit("status", { status: "connected" }));
+    expect(screen.getByTestId("status").textContent).toBe("reconnecting");
+
+    act(() => {
+      p.synced = true;
+      p.emit("sync", true);
+    });
     expect(screen.getByTestId("status").textContent).toBe("connected");
 
-    act(() => p.emit("status", { status: "disconnected" }));
+    // The 300 s function cutoff closes the socket.
+    act(() => {
+      p.synced = false;
+      p.emit("sync", false);
+      p.emit("status", { status: "disconnected" });
+    });
     expect(screen.getByTestId("status").textContent).toBe("reconnecting");
 
     // The socket comes back and the server resyncs the Y.Text.
     act(() => {
       p.doc.getText(ROOM_TEXT_KEY).insert(0, "resynced");
       p.emit("status", { status: "connected" });
+      p.synced = true;
+      p.emit("sync", true);
     });
     expect(model.getValue()).toBe("resynced");
     expect(screen.getByTestId("status").textContent).toBe("connected");
 
     act(() => p.emit("closed", { code: 4403, reason: "access revoked" }));
     expect(screen.getByTestId("status").textContent).toBe("offline");
+  });
+
+  it("applies hunks as targeted Y.Text edits so a peer edit between read and apply survives", () => {
+    const p = provider();
+    const ytext = p.doc.getText(ROOM_TEXT_KEY);
+    act(() => ytext.insert(0, "old line\nsecond\n"));
+    // The hunks are computed from this snapshot; a peer then appends a line
+    // before the hook applies them.
+    const hunks = [
+      {
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        lines: ["-old line", "+new line"],
+      },
+    ];
+    act(() => ytext.insert(ytext.length, "peer appended\n"));
+
+    act(() => handle.applyHunks(hunks));
+
+    expect(handle.getText()).toBe("new line\nsecond\npeer appended\n");
+    expect(model.getValue()).toBe("new line\nsecond\npeer appended\n");
+  });
+
+  it("applies multiple hunks and insertions without disturbing untouched lines", () => {
+    const p = provider();
+    act(() => p.doc.getText(ROOM_TEXT_KEY).insert(0, "a\nb\nc\n"));
+
+    act(() =>
+      handle.applyHunks([
+        {
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          lines: ["-a", "+A"],
+        },
+        {
+          oldStart: 2,
+          oldLines: 0,
+          newStart: 2,
+          newLines: 1,
+          lines: ["+inserted"],
+        },
+      ]),
+    );
+
+    expect(handle.getText()).toBe("A\ninserted\nb\nc\n");
+    expect(model.getValue()).toBe("A\ninserted\nb\nc\n");
+  });
+
+  it("rejects hunks whose target changed instead of overwriting a peer edit", () => {
+    const p = provider();
+    const ytext = p.doc.getText(ROOM_TEXT_KEY);
+    act(() => ytext.insert(0, "old line\nsecond\n"));
+    const hunks = [
+      {
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        lines: ["-old line", "+new line"],
+      },
+    ];
+    act(() => {
+      ytext.delete(0, "old line".length);
+      ytext.insert(0, "peer rewrote line");
+    });
+
+    expect(() => handle.applyHunks(hunks)).toThrow(/does not match/);
+    expect(handle.getText()).toBe("peer rewrote line\nsecond\n");
   });
 
   it("rebinds when the active Monaco model changes and cleans up on unmount", () => {

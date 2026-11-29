@@ -10,6 +10,7 @@ import { Awareness } from "y-protocols/awareness";
 import { WebsocketProvider } from "y-websocket";
 import { MonacoBinding } from "y-monaco";
 import * as Y from "yjs";
+import { diffChars } from "diff";
 import {
   applyHunks as applyHunksToText,
   type DiffHunk,
@@ -189,13 +190,21 @@ export function useCollabDocument({
     runtimeRef.current = runtime;
     setAwareness(roomAwareness);
 
+    // The socket opening is not a completed handshake: the server still has
+    // to answer sync step 1. Only `synced` means the local doc matches the
+    // persisted room, so a reconnect stays "reconnecting" until then.
     const onStatus = (event: { status: string }) => {
-      if (event.status === "connected") setStatus("connected");
-      else if (event.status === "disconnected" || event.status === "connecting")
+      if (event.status === "disconnected" || event.status === "connecting") {
         setStatus("reconnecting");
+      } else if (event.status === "connected") {
+        setStatus(provider.synced ? "connected" : "reconnecting");
+      }
     };
+    const onSync = (synced: boolean) =>
+      setStatus(synced ? "connected" : "reconnecting");
     const onClosed = () => setStatus("offline");
     provider.on("status", onStatus);
+    provider.on("sync", onSync);
     provider.on("closed", onClosed);
 
     // Monaco is mounted dynamically, so the binding target can arrive after
@@ -233,6 +242,7 @@ export function useCollabDocument({
     return () => {
       unsubscribeTarget();
       provider.off("status", onStatus);
+      provider.off("sync", onSync);
       provider.off("closed", onClosed);
       runtime.cursorDispose?.dispose();
       runtime.binding?.destroy();
@@ -280,16 +290,52 @@ export function useCollabDocument({
     [replaceText],
   );
 
-  const applyHunks = useCallback(
-    (hunks: DiffHunk[]) => {
-      if (readOnlyRef.current) return;
-      const runtime = runtimeRef.current;
-      if (!runtime) return;
-      const next = applyHunksToText(runtime.text.toString(), hunks);
-      replaceText(next, "ai");
-    },
-    [replaceText],
-  );
+  /** Apply hunks as targeted Y.Text range edits in one transaction.
+   *  Both the read and the hunk validation happen inside the transaction, so
+   *  a peer edit landing between the proposal being computed and this call
+   *  is never replaced by a stale snapshot: `applyHunksToText` throws if the
+   *  hunk context no longer matches, and only the changed character ranges
+   *  (from the char diff against its result) are written to Y.Text. */
+  const applyHunks = useCallback((hunks: DiffHunk[]) => {
+    if (readOnlyRef.current) return;
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    runtime.doc.transact(() => {
+      const current = runtime.text.toString();
+      const next = applyHunksToText(current, hunks);
+      if (current === next) return;
+
+      const parts = diffChars(current, next);
+      const edits: Array<{ offset: number; remove: number; insert: string }> = [];
+      let offset = 0;
+      for (let index = 0; index < parts.length; ) {
+        const part = parts[index]!;
+        if (part.added) {
+          edits.push({ offset, remove: 0, insert: part.value });
+          index += 1;
+        } else if (part.removed) {
+          // jsdiff emits removed runs before the added run that replaces them.
+          let insert = "";
+          let cursor = index + 1;
+          while (cursor < parts.length && parts[cursor]!.added) {
+            insert += parts[cursor]!.value;
+            cursor += 1;
+          }
+          edits.push({ offset, remove: part.value.length, insert });
+          offset += part.value.length;
+          index = cursor;
+        } else {
+          offset += part.value.length;
+          index += 1;
+        }
+      }
+      // Right-to-left so earlier offsets stay valid after each edit.
+      for (const edit of edits.reverse()) {
+        if (edit.remove) runtime.text.delete(edit.offset, edit.remove);
+        if (edit.insert) runtime.text.insert(edit.offset, edit.insert);
+      }
+    }, "ai");
+  }, []);
 
   return { getText, loadText, writeText, applyHunks, awareness, status };
 }

@@ -388,6 +388,16 @@ export function EditorClient({
         // Keep the authoritative full record for room eligibility: a tab's
         // summary cannot distinguish an inline .tex from a blob-backed one.
         setDocs((prev) => prev.map((d) => (d.path === activePath ? doc : d)));
+        if (collabMode === "collab") {
+          // Y.Text is the only text writer in a room. Advancing the baseline
+          // and loadedPath unlocks the editor, but the fetched DB content is
+          // deliberately NOT applied: the binding supplies Y.Text's text, and
+          // `editedSince` cannot see peer edits that landed during the GET.
+          setBaseline(doc.updatedAt);
+          setLoadedId(doc.id);
+          setLoadedPath(activePath);
+          return;
+        }
         const editedSince = (editorRef.current?.getValue() ?? "") !== valueAtStart;
         if (!editedSince) {
           setBuffer(doc.content ?? "");
@@ -413,7 +423,7 @@ export function EditorClient({
     return () => {
       cancelled = true;
     };
-  }, [activePath, loadedPath, project.id, activeDoc?.kind]);
+  }, [activePath, loadedPath, project.id, activeDoc?.kind, collabMode]);
 
   const flashSaveNote = useCallback((kind: "saving" | "error") => {
     setSaveNote(kind);
@@ -439,6 +449,9 @@ export function EditorClient({
       if (preferences.realtimeCompilation) void compile();
     },
     onConflict: (current) => {
+      // Rooms never issue a legacy PATCH, so a 409 cannot originate here. The
+      // guard is explicit: DB text must not replace Y.Text in any code path.
+      if (collabMode === "collab") return;
       // §11.0: last write wins per document, but the losing tab reloads the
       // document (and keeps the cursor).
       const position = editorRef.current?.getPosition();
@@ -834,13 +847,18 @@ export function EditorClient({
     if (dirty) return;
     void getDocumentRequest(project.id, activePath ?? "")
       .then((doc) => {
-        setBuffer(doc.content ?? "");
-        setBaseline(doc.updatedAt);
         setDocs((prev) => prev.map((d) => (d.path === activePath ? doc : d)));
+        setBaseline(doc.updatedAt);
+        if (collabMode === "collab") {
+          // Same rule as the load effect: the DB snapshot can be stale, and
+          // MonacoBinding would feed it straight back into Y.Text.
+          return;
+        }
+        setBuffer(doc.content ?? "");
         editorRef.current?.loadValue(doc.content ?? "");
       })
       .catch(() => undefined);
-  }, [renderStatus, activeDoc?.id, activePath, project.id]);
+  }, [renderStatus, activeDoc?.id, activePath, project.id, collabMode]);
 
   // Cmd/Ctrl+S forces a save.
   useEffect(() => {
@@ -977,6 +995,20 @@ export function EditorClient({
       collabMode === "collab" &&
       part.proposal.kind === "replace" &&
       part.proposal.path === activePathRef.current;
+    if (
+      collabMode === "collab" &&
+      part.proposal.kind === "replace" &&
+      !collabHunks
+    ) {
+      // Only the active document has a mounted Y.Text. A second hook instance
+      // would fight the binding, and a legacy PATCH would 409 against the room
+      // marker — so ask the user to open the file instead of silently losing
+      // the proposal.
+      return {
+        ok: false,
+        error: "Open the file first before accepting changes in a shared project.",
+      };
+    }
     return acceptDiff(part, {
       projectId: project.id,
       activePath: activePathRef.current,
