@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
     layoutContentWidget: ReturnType<typeof vi.fn>;
   },
   selectionHandler: null as null | ((event: unknown) => void),
+  cursorHandler: null as null | ((event: unknown) => void),
 }));
 
 vi.mock("@/editor/monaco-environment", () => {
@@ -33,7 +34,10 @@ vi.mock("@/editor/monaco-environment", () => {
     getModel: vi.fn(() => model),
     updateOptions: vi.fn(),
     onDidChangeModelContent: vi.fn(() => ({ dispose: vi.fn() })),
-    onDidChangeCursorPosition: vi.fn(() => ({ dispose: vi.fn() })),
+    onDidChangeCursorPosition: vi.fn((handler: (event: unknown) => void) => {
+      state.cursorHandler = handler;
+      return { dispose: vi.fn() };
+    }),
     onDidChangeCursorSelection: vi.fn((handler: (event: unknown) => void) => {
       state.selectionHandler = handler;
       return { dispose: vi.fn() };
@@ -146,6 +150,15 @@ describe("MonacoEditor selection", () => {
     });
     expect(widget.getPosition()).toBeNull();
     expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(null);
+  });
+
+  it("reports the full cursor position for the formula preview", () => {
+    const onCursorPosition = vi.fn();
+    render(<MonacoEditor {...props} onCursorPosition={onCursorPosition} />);
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 4, column: 12 } });
+    });
+    expect(onCursorPosition).toHaveBeenCalledWith({ lineNumber: 4, column: 12 });
   });
 
   it("reveals and selects a whole line range", () => {

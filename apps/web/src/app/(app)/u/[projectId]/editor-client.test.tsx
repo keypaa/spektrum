@@ -21,6 +21,7 @@ vi.mock("next/navigation", () => ({
 const state = vi.hoisted(() => ({
   selectionHandler: null as null | ((range: unknown) => void),
   changeHandler: null as null | ((value: string) => void),
+  cursorPositionHandler: null as null | ((position: { lineNumber: number; column: number }) => void),
   monacoProps: null as Record<string, unknown> | null,
   revealRange: vi.fn(),
   composerProps: null as Record<string, unknown> | null,
@@ -100,6 +101,9 @@ vi.mock("next/dynamic", () => ({
         }
       };
       state.changeHandler = props.onChange as (value: string) => void;
+      state.cursorPositionHandler = props.onCursorPosition as
+        | ((position: { lineNumber: number; column: number }) => void)
+        | undefined ?? null;
       state.monacoProps = props;
       useImperativeHandle(ref, () => ({
         revealRange: state.revealRange,
@@ -1243,5 +1247,92 @@ describe("EditorClient live presence and collab status", () => {
     await screen.findByTestId("monaco-editor");
 
     expect(screen.getByText("Offline")).toBeTruthy();
+  });
+});
+
+describe("EditorClient formula preview", () => {
+  const mathDoc: DocumentRecord = {
+    ...DOC,
+    content: [
+      "Intro text.",
+      "\\[",
+      "  a^2 + b^2 = c^2",
+      "\\]",
+      "",
+      "Inline $x + y$ here.",
+      "\\[",
+      "  E = mc^2",
+      "\\]",
+      "End.",
+    ].join("\n"),
+  };
+
+  async function mountMath(overrides: ShellProps = {}) {
+    const view = renderShell({
+      documents: [mathDoc],
+      initialDocument: mathDoc,
+      ...overrides,
+    });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    // Fake timers only after the dynamic import has resolved: findBy's polling
+    // needs real timers.
+    vi.useFakeTimers();
+    return view;
+  }
+
+  function moveCursor(lineNumber: number, column: number): void {
+    act(() => state.cursorPositionHandler!({ lineNumber, column }));
+  }
+
+  async function settle(): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+  }
+
+  it("refreshes on cursor move", async () => {
+    await mountMath();
+
+    moveCursor(3, 8);
+    await settle();
+    const first = screen.getByTestId("formula-preview");
+    expect(first.querySelector(".katex")).toBeTruthy();
+    expect(first.textContent).toContain("a");
+
+    // Moving into a different math block replaces the rendered expression.
+    moveCursor(8, 9);
+    await settle();
+    const second = screen.getByTestId("formula-preview");
+    expect(second.textContent).toContain("mc");
+
+    // Moving out of math hides the card instead of leaving a stale formula.
+    moveCursor(1, 3);
+    await settle();
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+  });
+
+  it("close button hides", async () => {
+    await mountMath();
+
+    moveCursor(6, 12);
+    await settle();
+    expect(screen.getByTestId("formula-preview")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close formula preview" }));
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+
+    // A later cursor move re-opens the preview for the new math block.
+    moveCursor(3, 8);
+    await settle();
+    expect(screen.getByTestId("formula-preview")).toBeTruthy();
+  });
+
+  it("does not appear while Yjs is rebinding", async () => {
+    collab.status = "reconnecting";
+    await mountMath({ collabEnabled: true });
+
+    moveCursor(3, 8);
+    await settle();
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
   });
 });

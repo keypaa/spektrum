@@ -46,6 +46,8 @@ export interface MonacoEditorProps {
   onChange(value: string): void;
   /** Cursor moved to a 1-based line (SyncTeX forward sync). */
   onCursorChange?(line: number): void;
+  /** Full 1-based cursor position, used for the floating formula preview. */
+  onCursorPosition?(position: { lineNumber: number; column: number }): void;
   /** Selection changed; null means the user clicked without selecting. */
   onSelectionChange?(range: { startLine: number; endLine: number } | null): void;
   /** DOM node of the inline-menu content widget; null when the caret collapses.
@@ -73,6 +75,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       readOnly = false,
       onChange,
       onCursorChange,
+      onCursorPosition,
       onSelectionChange,
       onInlineMenuAnchor,
       onReady,
@@ -88,6 +91,8 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
     onChangeRef.current = onChange;
     const onCursorChangeRef = useRef(onCursorChange);
     onCursorChangeRef.current = onCursorChange;
+    const onCursorPositionRef = useRef(onCursorPosition);
+    onCursorPositionRef.current = onCursorPosition;
     const onSelectionChangeRef = useRef(onSelectionChange);
     onSelectionChangeRef.current = onSelectionChange;
     const onInlineMenuAnchorRef = useRef(onInlineMenuAnchor);
@@ -98,6 +103,9 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       null,
     );
     const inlineWidgetRef = useRef<editor.IContentWidget | null>(null);
+    // Yjs rebinds and model swaps move the caret programmatically; those
+    // cursor events must not drive the formula preview.
+    const suppressCursorRef = useRef(0);
   // Suppress the change event for programmatic value replacement (loading a
   // document, conflict recovery) — those must not schedule a save of content
   // the server already has.
@@ -167,6 +175,12 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
 
       editor.onDidChangeCursorPosition((event) => {
         onCursorChangeRef.current?.(event.position.lineNumber);
+        if (suppressCursorRef.current === 0) {
+          onCursorPositionRef.current?.({
+            lineNumber: event.position.lineNumber,
+            column: event.position.column,
+          });
+        }
       });
       editor.onDidChangeCursorSelection((event) => {
         const selection = event.selection;
@@ -227,7 +241,12 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
         );
         modelsRef.current.set(path, model);
       }
-      editor.setModel(model);
+      suppressCursorRef.current++;
+      try {
+        editor.setModel(model);
+      } finally {
+        suppressCursorRef.current--;
+      }
       setMonacoBindingTarget({ editor, model });
       const saved = viewStatesRef.current.get(path);
       if (saved) editor.restoreViewState(saved);
