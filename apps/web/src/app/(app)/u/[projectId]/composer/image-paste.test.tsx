@@ -1,7 +1,37 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { eq } from "drizzle-orm";
+import { db } from "@spektrum/db";
+import { documents, projects, users } from "@spektrum/db/schema";
 import { IMAGE_LIMITS, type ImageMimeType } from "@spektrum/shared/ai";
+import { uploadBytesToR2 } from "@/lib/upload/client";
+import { uploadFiles } from "@/lib/documents";
+import type { useChat } from "./use-chat";
+import { Composer } from "./composer";
 import { readPastedImages } from "./image-paste";
+
+// The composer's real image uploader signs a chat-image key; stub the network
+// but keep the upload kind observable so we can prove paste never takes the
+// workspace-upload path.
+vi.mock("@/lib/upload/client", () => ({
+  uploadBytesToR2: vi.fn(async () => "u/u1/chat-image/pasted.png"),
+}));
+vi.mock("@/components/settings/settings-modal-host", () => ({
+  useSettingsModal: () => ({ open: vi.fn(), close: vi.fn() }),
+}));
+
+// A regressed paste handler that took the workspace path would write a blob
+// before inserting its document row. Stub the blob store so that the DB-row
+// assertion measures the handler, not S3 availability.
+vi.mock("@spektrum/storage", async (io) => {
+  const actual = await io<typeof import("@spektrum/storage")>();
+  return {
+    ...actual,
+    putObject: vi.fn(async () => undefined),
+    deleteObject: vi.fn(async () => undefined),
+  };
+});
 
 // The browser hands the encoded bytes to an uploader instead of embedding
 // base64 in the chat request; tests supply a fake uploader and inspect its
@@ -175,5 +205,103 @@ describe("readPastedImages", () => {
 
     expect(await readPastedImages([item(png(), "image/png")], upload)).toEqual([]);
     expect(upload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("pasted image isolation", () => {
+  it("pasted image creates no documents row", async () => {
+    // A real project with one existing document. If the paste handler were
+    // ever wired to the workspace upload path, the onUploadFiles callback
+    // below would insert a second row here — so the DB assertion is genuine.
+    const ownerId = "paste-owner-" + crypto.randomUUID();
+    const projectId = crypto.randomUUID();
+    await db.insert(users).values({
+      id: ownerId,
+      email: ownerId + "@test.local",
+      name: "Paste Owner",
+      role: "owner",
+    });
+    await db.insert(projects).values({ id: projectId, ownerId, name: "Paste Project" });
+    await db.insert(documents).values({
+      projectId,
+      path: "main.tex",
+      kind: "tex",
+      content: "hello",
+    });
+
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:local-image"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    stubBitmap({ width: 800, height: 600, close: () => undefined });
+
+    const onUploadFiles = (files: File[]) =>
+      uploadFiles(
+        ownerId,
+        projectId,
+        files.map((file) => ({ name: file.name, bytes: new Uint8Array() })),
+      );
+
+    const chat = {
+      projectId,
+      threadId: null,
+      parts: [],
+      status: "idle",
+      error: null,
+      imageRejected: false,
+      sessionEpoch: 0,
+      send: vi.fn(),
+      loadThread: vi.fn(),
+      reset: vi.fn(),
+      setDiffStatus: vi.fn(),
+      stop: vi.fn(),
+      retry: vi.fn(),
+      rerun: vi.fn(),
+    } as unknown as ReturnType<typeof useChat>;
+
+    const before = await db
+      .select()
+      .from(documents)
+      .where(eq(documents.projectId, projectId));
+    expect(before).toHaveLength(1);
+
+    render(
+      <Composer
+        chat={chat}
+        aiEnabled
+        imageSupport="yes"
+        onReview={vi.fn()}
+        onUploadFiles={onUploadFiles}
+        onReviewDiff={vi.fn()}
+        beforeSend={vi.fn(async () => undefined)}
+      />,
+    );
+
+    try {
+      fireEvent.paste(screen.getByLabelText("Ask anything"), {
+        clipboardData: { items: [item(png(), "image/png")] },
+      });
+
+      // The thumbnail only appears once the chat-image uploader has resolved.
+      await vi.waitFor(() =>
+        expect(screen.getByTestId("pasted-image")).toBeTruthy(),
+      );
+
+      expect(uploadBytesToR2).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "chat-image" }),
+      );
+      const after = await db
+        .select()
+        .from(documents)
+        .where(eq(documents.projectId, projectId));
+      expect(after).toHaveLength(1);
+      expect(after[0]!.path).toBe("main.tex");
+    } finally {
+      cleanup();
+      await db.delete(documents).where(eq(documents.projectId, projectId));
+      await db.delete(projects).where(eq(projects.id, projectId));
+      await db.delete(users).where(eq(users.id, ownerId));
+    }
   });
 });

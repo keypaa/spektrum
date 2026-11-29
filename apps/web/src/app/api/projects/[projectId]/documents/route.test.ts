@@ -100,6 +100,43 @@ describe("GET /api/projects/:id/documents", () => {
     state.principal = null;
     expect((await GET(req(documentsUrl + "?path=main.tex"), ctxProject())).status).toBe(401);
   });
+
+  it("shared file visible to member/link guest", async () => {
+    // A file added to a shared project (POST is member-only) must be readable
+    // by both a registered member and an anonymous link visitor. Assert the
+    // returned document itself, not merely that the mock was invoked.
+    state.principal = member();
+    state.role = "editor";
+    state.member = true;
+    const created = await POST(
+      req(documentsUrl, "POST", { path: "shared.tex" }),
+      ctxProject(),
+    );
+    expect(created.status).toBe(201);
+    const uploaded = (await created.json()).document;
+
+    const readers = [
+      [member(), "editor"],
+      [guest(), "viewer"],
+    ] as const;
+    for (const [principal, role] of readers) {
+      state.principal = principal;
+      state.role = role;
+      const res = await GET(
+        req(documentsUrl + "?path=shared.tex"),
+        ctxProject(),
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.document.id).toBe(uploaded.id);
+      expect(body.document.path).toBe("shared.tex");
+      expect(body.document.content).toBe("hi");
+    }
+    expect(getDocumentByPathForProject).toHaveBeenCalledWith(
+      PROJECT_ID,
+      "shared.tex",
+    );
+  });
 });
 
 describe("POST /api/projects/:id/documents", () => {

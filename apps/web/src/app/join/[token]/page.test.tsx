@@ -36,6 +36,7 @@ vi.mock("@spektrum/shared/rate-limit", () => ({
 
 import JoinPage from "./page";
 import { createProjectInvite } from "@/lib/share-tokens";
+import { assertSignupAllowed, hasValidInvite } from "@/auth/signup-gate";
 
 let token: string;
 let inviteId: string;
@@ -157,4 +158,67 @@ describe("/join/[token]", () => {
     expect(markup).toContain("no longer valid");
     expect(state.redirects).toEqual([]);
   });
+
+  it("invitee signs up with bound email then joins", async () => {
+    const newEmail = "join-signup-" + crypto.randomUUID() + "@test.local";
+    const newUserId = "join-signup-" + crypto.randomUUID();
+    const invite = await createProjectInvite({
+      projectId: ids.project,
+      email: newEmail,
+      role: "editor",
+      createdBy: ids.owner,
+    });
+
+    // A pending project invite opens signup even while public signup is off,
+    // and only for the address the invite is bound to.
+    expect(await hasValidInvite(newEmail)).toBe(true);
+    expect(
+      await hasValidInvite("stranger-" + crypto.randomUUID() + "@test.local"),
+    ).toBe(false);
+    expect(() =>
+      assertSignupAllowed({
+        email: newEmail,
+        allowPublicSignup: false,
+        hasValidInvite: true,
+      }),
+    ).not.toThrow();
+
+    // The invitee signs up with that bound email, then redeems the invite.
+    await db.insert(users).values({
+      id: newUserId,
+      email: newEmail,
+      name: "Fresh Invitee",
+    });
+    try {
+      state.session = {
+        user: { id: newUserId, email: newEmail, role: "member" },
+      };
+      expect(await visit(invite.token)).toBe(
+        "/u/" + ids.project + "?p=main.tex",
+      );
+
+      const [row] = await db
+        .select()
+        .from(projectInvites)
+        .where(eq(projectInvites.id, invite.invite.id));
+      expect(row!.acceptedAt).not.toBeNull();
+      expect(row!.acceptedUserId).toBe(newUserId);
+      expect(
+        await db
+          .select()
+          .from(projectMembers)
+          .where(
+            and(
+              eq(projectMembers.projectId, ids.project),
+              eq(projectMembers.userId, newUserId),
+            ),
+          ),
+      ).toMatchObject([{ role: "editor" }]);
+    } finally {
+      await db.delete(projectMembers).where(eq(projectMembers.userId, newUserId));
+      await db.delete(users).where(eq(users.id, newUserId));
+      await db.delete(projectInvites).where(eq(projectInvites.id, invite.invite.id));
+    }
+  });
+
 });
