@@ -104,3 +104,30 @@ that worktree is removed.
   aliasing `y-monaco` to a server-only stub in `next.config.ts` for server
   builds; the real binding still loads in the browser.
 - `/api/share/redeem` added to the `proxy.ts` public pre-filter.
+
+## E. More ideas added by the owner (2026-11-29)
+
+8. **Live formula preview / visualisation in the editor** (Prism screenshot: a
+   floating KaTeX-rendered card for the formula under the cursor — e.g. a
+   `skewness(X)` display-math block — with a close button). Reuse the existing
+   `katex` dependency and the editor's TeX language support. Decide the trigger
+   (cursor position, selection, or explicit key), placement, and compile/log
+   interaction in a design before building.
+9. **Inline AI menu next to the cursor** (Prism screenshot: Proofread / Comment /
+   Move to file / Edit with AI with a selection highlighted). This is the same
+   surface as idea 1 but with concrete actions. Note that Comment and Move to
+   file are deferred features in the main spec, so scope them deliberately.
+10. **"Press ctrl K to ask AI" inline ghost text** (Prism screenshot: placeholder
+    inside the editor at the cursor, not a floating button). Same feature as 1/9;
+    capture the exact copy and placement from the screenshot.
+11. **A project chat that appears when a project has contributors.** The owner is
+    currently coordinating through `main.tex` with collaborators — they want a
+    dedicated chat among contributors so discussion does not pollute the document.
+    Need to decide: show the Chats tab only when there is more than one member,
+    or always show it; whether link guests can post; persistence/model reuse
+    (existing chat threads are AI threads, so a separate team-chat model may be
+    needed). This is a genuine design question, not a small UI tweak.
+
+These all touch Monaco / the editor shell / the composer, so they must be
+planned together to avoid keybinding and layout conflicts — especially 1/3/9/10
+(Ctrl+K, completions, inline AI menu, ghost text).
