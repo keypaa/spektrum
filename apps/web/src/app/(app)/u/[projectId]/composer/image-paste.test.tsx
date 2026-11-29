@@ -33,6 +33,22 @@ vi.mock("@spektrum/storage", async (io) => {
   };
 });
 
+// jsdom may not implement object URLs; capture whatever was present before
+// the composer test stubs them so afterEach can put URL back exactly as found.
+const originalCreateObjectURL = URL.createObjectURL;
+const originalRevokeObjectURL = URL.revokeObjectURL;
+
+function restoreUrlMethod(
+  name: "createObjectURL" | "revokeObjectURL",
+  original: unknown,
+): void {
+  if (typeof original === "function") {
+    Object.defineProperty(URL, name, { configurable: true, value: original });
+  } else {
+    delete (URL as unknown as Record<string, unknown>)[name];
+  }
+}
+
 // The browser hands the encoded bytes to an uploader instead of embedding
 // base64 in the chat request; tests supply a fake uploader and inspect its
 // arguments.
@@ -91,6 +107,8 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete (HTMLCanvasElement.prototype as unknown as Record<string, unknown>).toBlob;
+  restoreUrlMethod("createObjectURL", originalCreateObjectURL);
+  restoreUrlMethod("revokeObjectURL", originalRevokeObjectURL);
 });
 
 describe("readPastedImages", () => {

@@ -22,7 +22,7 @@ describe("dashboard loading skeleton", () => {
     expect(markup).toContain("animate-pulse");
     expect(markup).toContain("bg-bg-tertiary");
     // A skeleton must never look like a populated project list.
-    expect(markup).not.toContain('data-testid="dashboard-client"');
+    expect(markup).not.toContain('data-testid="app-root"');
     expect(markup).not.toContain("Your Projects");
   });
 });

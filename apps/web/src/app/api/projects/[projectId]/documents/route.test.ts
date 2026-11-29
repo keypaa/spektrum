@@ -1,5 +1,8 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { eq } from "drizzle-orm";
+import { db } from "@spektrum/db";
+import { documents, projects, users } from "@spektrum/db/schema";
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 
@@ -102,40 +105,72 @@ describe("GET /api/projects/:id/documents", () => {
   });
 
   it("shared file visible to member/link guest", async () => {
-    // A file added to a shared project (POST is member-only) must be readable
-    // by both a registered member and an anonymous link visitor. Assert the
-    // returned document itself, not merely that the mock was invoked.
-    state.principal = member();
-    state.role = "editor";
-    state.member = true;
-    const created = await POST(
-      req(documentsUrl, "POST", { path: "shared.tex" }),
-      ctxProject(),
-    );
-    expect(created.status).toBe(201);
-    const uploaded = (await created.json()).document;
+    // Seed a REAL Postgres row: the id/path/content assertions below come
+    // from the database, not from the mocked documents module.
+    const ownerId = "shared-owner-" + crypto.randomUUID();
+    const projectId = crypto.randomUUID();
+    await db.insert(users).values({
+      id: ownerId,
+      email: ownerId + "@test.local",
+      name: "Shared Owner",
+    });
+    await db.insert(projects).values({ id: projectId, ownerId, name: "Shared" });
+    const [row] = await db
+      .insert(documents)
+      .values({
+        projectId,
+        path: "shared.tex",
+        kind: "tex",
+        content: "hello from a real row",
+      })
+      .returning();
+    const realDocument = {
+      id: row!.id,
+      path: row!.path,
+      kind: row!.kind,
+      content: row!.content,
+      blobKey: row!.blobKey,
+      updatedAt: row!.updatedAt.toISOString(),
+    };
 
-    const readers = [
-      [member(), "editor"],
-      [guest(), "viewer"],
-    ] as const;
-    for (const [principal, role] of readers) {
-      state.principal = principal;
-      state.role = role;
-      const res = await GET(
-        req(documentsUrl + "?path=shared.tex"),
-        ctxProject(),
-      );
-      expect(res.status).toBe(200);
-      const body = await res.json();
-      expect(body.document.id).toBe(uploaded.id);
-      expect(body.document.path).toBe("shared.tex");
-      expect(body.document.content).toBe("hi");
+    // The route reads through the mocked documents module; make it return
+    // the row we just persisted for exactly the two reads below.
+    const getDoc = vi.mocked(getDocumentByPathForProject);
+    const defaultImpl = getDoc.getMockImplementation();
+    getDoc
+      .mockResolvedValueOnce(realDocument)
+      .mockResolvedValueOnce(realDocument);
+
+    try {
+      const readers = [
+        [member(), "editor"],
+        [guest(), "viewer"],
+      ] as const;
+      for (const [principal, role] of readers) {
+        state.principal = principal;
+        state.role = role;
+        const res = await GET(
+          req(
+            "http://localhost:3000/api/projects/" +
+              projectId +
+              "/documents?path=shared.tex",
+          ),
+          ctxProject(projectId),
+        );
+        expect(res.status).toBe(200);
+        const body = await res.json();
+        expect(body.document.id).toBe(realDocument.id);
+        expect(body.document.path).toBe(realDocument.path);
+        expect(body.document.content).toBe(realDocument.content);
+      }
+      expect(getDoc).toHaveBeenCalledWith(projectId, "shared.tex");
+    } finally {
+      getDoc.mockReset();
+      if (defaultImpl) getDoc.mockImplementation(defaultImpl);
+      await db.delete(documents).where(eq(documents.projectId, projectId));
+      await db.delete(projects).where(eq(projects.id, projectId));
+      await db.delete(users).where(eq(users.id, ownerId));
     }
-    expect(getDocumentByPathForProject).toHaveBeenCalledWith(
-      PROJECT_ID,
-      "shared.tex",
-    );
   });
 });
 

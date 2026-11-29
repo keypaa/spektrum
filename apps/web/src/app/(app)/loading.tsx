@@ -9,7 +9,10 @@ export default function Loading(): ReactElement {
       data-testid="dashboard-loading"
       className="flex h-screen flex-col bg-bg-app p-2 text-fg-primary"
     >
-      <main className="ml-2 mt-[1.735px] flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-dashboard-card-bg">
+      {/* No banner offset here: the real client applies mt-[1.735px] only when
+          the shutdown banner is hidden. Hard-coding it would shift the card
+          when the banner is visible and the real page swaps in. */}
+      <main className="ml-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-dashboard-card-bg">
         <div className="h-11 flex-none animate-pulse border-b border-[color:var(--project-list-divider)] bg-bg-secondary/50" />
         <div className="flex-1 animate-pulse p-2">
           {[0, 1, 2, 3, 4].map((row) => (

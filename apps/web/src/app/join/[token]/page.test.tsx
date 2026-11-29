@@ -30,13 +30,23 @@ vi.mock("@/auth/auth", () => ({
   auth: { api: { getSession: async () => state.session } },
 }));
 vi.mock("@spektrum/shared/rate-limit", () => ({
-  BUDGETS: { linkRedeem: { limit: 10, windowMs: 900_000 } },
+  BUDGETS: {
+    linkRedeem: { limit: 10, windowMs: 900_000 },
+    signup: { limit: 3, windowMs: 900_000 },
+  },
   consume: async () => ({ allowed: state.allowed, retryAfterMs: 1000 }),
+  // auth.ts needs this to construct the real Better Auth instance; a
+  // stateless stub keeps signup rate limiting out of this behavioural test.
+  redisSecondaryStorage: () => ({
+    get: async () => null,
+    set: async () => undefined,
+    delete: async () => undefined,
+    getAndDelete: async () => null,
+  }),
 }));
 
 import JoinPage from "./page";
 import { createProjectInvite } from "@/lib/share-tokens";
-import { assertSignupAllowed, hasValidInvite } from "@/auth/signup-gate";
 
 let token: string;
 let inviteId: string;
@@ -161,7 +171,7 @@ describe("/join/[token]", () => {
 
   it("invitee signs up with bound email then joins", async () => {
     const newEmail = "join-signup-" + crypto.randomUUID() + "@test.local";
-    const newUserId = "join-signup-" + crypto.randomUUID();
+    const strangerEmail = "join-stranger-" + crypto.randomUUID() + "@test.local";
     const invite = await createProjectInvite({
       projectId: ids.project,
       email: newEmail,
@@ -169,26 +179,32 @@ describe("/join/[token]", () => {
       createdBy: ids.owner,
     });
 
-    // A pending project invite opens signup even while public signup is off,
-    // and only for the address the invite is bound to.
-    expect(await hasValidInvite(newEmail)).toBe(true);
-    expect(
-      await hasValidInvite("stranger-" + crypto.randomUUID() + "@test.local"),
-    ).toBe(false);
-    expect(() =>
-      assertSignupAllowed({
-        email: newEmail,
-        allowPublicSignup: false,
-        hasValidInvite: true,
+    // Use the REAL Better Auth API: its databaseHooks.user.create.before hook
+    // runs the real assertSignupAllowed + hasValidInvite, so this exercises
+    // the signup gate rather than a hand-inserted user row. Public signup is
+    // off, only the invite's bound address is admitted.
+    vi.stubEnv("ALLOW_PUBLIC_SIGNUP", "false");
+    const { auth: realAuth } = await vi.importActual<typeof import("@/auth/auth")>(
+      "@/auth/auth",
+    );
+    const password = "correct horse battery staple";
+    await expect(
+      realAuth.api.signUpEmail({
+        body: { email: strangerEmail, password, name: "Stranger" },
       }),
-    ).not.toThrow();
+    ).rejects.toThrow(/invite_required/);
 
-    // The invitee signs up with that bound email, then redeems the invite.
-    await db.insert(users).values({
-      id: newUserId,
-      email: newEmail,
-      name: "Fresh Invitee",
+    const signedUp = await realAuth.api.signUpEmail({
+      body: { email: newEmail, password, name: "Fresh Invitee" },
     });
+    expect(signedUp).toBeTruthy();
+    const [created] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, newEmail))
+      .limit(1);
+    const newUserId = created!.id;
+
     try {
       state.session = {
         user: { id: newUserId, email: newEmail, role: "member" },
