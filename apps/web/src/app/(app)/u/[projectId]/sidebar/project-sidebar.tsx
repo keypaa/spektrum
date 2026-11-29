@@ -19,12 +19,13 @@ import {
   IconPlus,
   IconSearch,
   IconUpload,
+  IconUserPlus,
 } from "@spektrum/ui/icons";
 import type { DocumentSummary, DocumentKind } from "@/lib/documents";
 import { matchHiddenFile } from "@/lib/hidden-files";
 import { FileRow } from "./file-row";
 import { ChatList, type ChatThreadSummary } from "./chat-list";
-import { AccountMenu } from "@/app/(app)/dashboard/account-menu";
+import { AccountChip } from "./account-chip";
 import { Logo } from "./logo";
 import { ViewControlsMenu, type ViewVisibility } from "./view-controls";
 import { OutlinePanel } from "./outline-panel";
@@ -60,6 +61,10 @@ export interface ProjectSidebarProps {
   onDeleteThread(thread: ChatThreadSummary): void;
   onRegenerateThread(thread: ChatThreadSummary): void;
   user: { name: string; email?: string };
+  /** Opens the Share dialog; only shown for registered principals. */
+  onInvite(): void;
+  /** Awareness presence from Task 9 (placeholder until then). */
+  participants?: Array<{ name: string; colour: string }>;
 }
 
 export function kindIcon(kind: DocumentKind): typeof IconFile {
@@ -107,6 +112,8 @@ export function ProjectSidebar({
   onDeleteThread,
   onRegenerateThread,
   user,
+  onInvite,
+  participants = [],
 }: ProjectSidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -185,31 +192,46 @@ export function ProjectSidebar({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        {user.email ? (
-          <AccountMenu
-            userEmail={user.email}
-            side="bottom"
-            trigger={
-              <button
-                type="button"
-                aria-label={`${user.name} account`}
-                className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-white text-sm font-medium text-black ring-2 ring-bg-sidepanel transition-colors hover:bg-bg-tertiary"
-              >
-                {user.name.charAt(0).toUpperCase()}
-              </button>
-            }
-          />
-        ) : (
-          // Guests have no account menu (Task 5 adds presence controls here).
-          <button
-            type="button"
-            aria-label={`${user.name} (guest)`}
-            title={`${user.name} — Guest`}
-            className="flex h-9 w-9 flex-none items-center justify-center rounded-full bg-white text-sm font-medium text-black ring-2 ring-bg-sidepanel"
-          >
-            {user.name.charAt(0).toUpperCase()}
-          </button>
-        )}
+        {/* Prism puts the collaborator stack and the Invite control here; the
+            account chip lives at the bottom of the sidebar instead. */}
+        <div className="flex flex-none items-center gap-1.5">
+          {participants.length > 0 ? (
+            <div
+              data-testid="presence-avatars"
+              className="flex flex-none items-center -space-x-2"
+              title="People here now"
+            >
+              {participants.slice(0, 3).map((person, index) => (
+                <span
+                  key={`${person.name}-${index}`}
+                  data-testid="presence-avatar"
+                  title={person.name}
+                  aria-label={person.name}
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-medium text-white ring-2 ring-bg-sidepanel"
+                  style={{ backgroundColor: person.colour }}
+                >
+                  {person.name.charAt(0).toUpperCase()}
+                </span>
+              ))}
+              {participants.length > 3 ? (
+                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-bg-tertiary text-[11px] text-text-editor-secondary ring-2 ring-bg-sidepanel">
+                  +{participants.length - 3}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          {user.email ? (
+            <button
+              type="button"
+              aria-label="Invite"
+              title="Invite people"
+              onClick={onInvite}
+              className="flex h-8 w-8 flex-none items-center justify-center rounded-full text-text-editor-secondary transition-colors hover:bg-nav-bg-hover hover:text-text-editor-primary"
+            >
+              <IconUserPlus size={16} />
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {/* Files / Chats underline row with the search and plus buttons. */}
@@ -327,6 +349,7 @@ export function ProjectSidebar({
 
       {/* Section outline of the active document, then the user chip. */}
       <OutlinePanel items={outline} onNavigate={onOutlineNavigate} />
+      <AccountChip user={user} />
     </div>
   );
 }

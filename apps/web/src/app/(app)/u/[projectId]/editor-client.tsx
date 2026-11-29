@@ -141,6 +141,10 @@ export interface EditorClientProps {
   } | null;
   /** Guests have a display name but no account email. */
   user: { name: string; email?: string };
+  /** Owner-only sharing management, from the project role at page load. */
+  canManage?: boolean;
+  /** Awareness presence from Task 9 (placeholder until then). */
+  participants?: Array<{ name: string; colour: string }>;
   aiEnabled: boolean;
 }
 
@@ -156,6 +160,8 @@ export function EditorClient({
   mainFilePath = "",
   initialRender = null,
   user,
+  canManage = false,
+  participants = [],
   aiEnabled,
 }: EditorClientProps): ReactElement {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1183,6 +1189,8 @@ export function EditorClient({
           onDeleteThread={deleteThread}
           onRegenerateThread={regenerateThread}
           user={user}
+          onInvite={() => setShareOpen(true)}
+          participants={participants}
         />
         {/* 1 px separator; drag to resize (240–480). */}
         <div
@@ -1527,7 +1535,10 @@ export function EditorClient({
 
       <ShareDialog
         open={shareOpen}
+        projectId={project.id}
         projectName={project.name}
+        canManage={canManage}
+        participants={participants}
         onClose={() => setShareOpen(false)}
       />
 

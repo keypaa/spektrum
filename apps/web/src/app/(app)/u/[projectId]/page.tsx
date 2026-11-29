@@ -43,7 +43,6 @@ export default async function EditorPage({
     if (e instanceof ForbiddenError) notFound();
     throw e;
   }
-  void role;
 
   const project = await getProjectAccessible(principal!, projectId, claims);
   if (!project) notFound();
@@ -119,6 +118,7 @@ export default async function EditorPage({
           : null
       }
       user={user}
+      canManage={role === "owner"}
       aiEnabled={aiEnabled}
     />
   );

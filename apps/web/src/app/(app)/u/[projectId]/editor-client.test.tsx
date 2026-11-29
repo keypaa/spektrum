@@ -428,3 +428,13 @@ describe("EditorClient", () => {
     expect(getLocalPdfBytes("p1", revision)).toBeNull();
   });
 });
+
+describe("EditorClient share wiring", () => {
+  it("opens the Share dialog from the sidebar Invite button", async () => {
+    renderShell();
+    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+    expect(
+      screen.getByRole("dialog", { name: 'Share "My Project"' }),
+    ).toBeTruthy();
+  });
+});
