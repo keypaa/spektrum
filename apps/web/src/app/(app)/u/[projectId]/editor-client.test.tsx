@@ -1085,6 +1085,10 @@ describe("EditorClient inline AI wiring", () => {
         String(url).includes("/documents/") && (init as RequestInit | undefined)?.method === "PATCH",
     );
     expect(patches.length).toBeGreaterThanOrEqual(2);
+    const targetPatch = patches.find(([url]) => String(url).includes("/documents/d2"));
+    const sourcePatch = patches.find(([url]) => String(url).includes("/documents/d1"));
+    expect(JSON.parse(String(targetPatch?.[1]?.body)).content).toBe(DOC.content);
+    expect(JSON.parse(String(sourcePatch?.[1]?.body)).content).toBe("");
     await waitFor(
       () => expect(screen.queryByRole("dialog", { name: "Move to file" })).toBeNull(),
       { timeout: 3000 },
