@@ -239,3 +239,66 @@ describe("ShareDialog", () => {
     expect(screen.getByText("+2")).toBeTruthy();
   });
 });
+
+describe("ShareDialog invite link and access management", () => {
+  it("offers a copyable invite link right after creating an invite", async () => {
+    const { writeText } = harness();
+    renderDialog();
+    await waitFor(() => expect(screen.getAllByTestId("person-row").length).toBeGreaterThan(0));
+    await userEvent.type(screen.getByRole("textbox", { name: "Email" }), "new@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+    const copy = await screen.findByRole("button", { name: "Copy invite link for new@example.com" });
+    await userEvent.click(copy);
+    expect(writeText).toHaveBeenCalledWith("http://localhost:3000/join/token");
+  });
+
+  it("lets the owner change a member role and remove a member", async () => {
+    const { fetchMock } = harness();
+    renderDialog();
+    const manage = await screen.findByRole("button", { name: "Manage access for grace@example.com" });
+    await userEvent.click(manage);
+    await userEvent.click(await screen.findByRole("menuitem", { name: "can view" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) =>
+            String(input).includes("/collaborators/u2") && init?.method === "PATCH",
+        ),
+      ).toBe(true),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Manage access for grace@example.com" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "remove" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) =>
+            String(input).includes("/collaborators/u2") && init?.method === "DELETE",
+        ),
+      ).toBe(true),
+    );
+  });
+
+  it("lets the owner change and revoke a pending invitation", async () => {
+    const { fetchMock } = harness();
+    renderDialog();
+    const manage = await screen.findByRole("button", { name: "Manage invitation for pending@example.com" });
+    await userEvent.click(manage);
+    await userEvent.click(await screen.findByRole("menuitem", { name: "can edit" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) => String(input).includes("/invites/i1") && init?.method === "PATCH",
+        ),
+      ).toBe(true),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Manage invitation for pending@example.com" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "remove" }));
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) => String(input).includes("/invites/i1") && init?.method === "DELETE",
+        ),
+      ).toBe(true),
+    );
+  });
+});

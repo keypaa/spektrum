@@ -25,10 +25,22 @@ const base: NextConfig = {
   // (it imports a missing blake3_js_bg.js). The SDK already falls back to DJB2
   // when that import fails, so stub it at build time. Next 16's Turbopack build
   // stalls on the WASM graph; webpack builds this branch correctly.
-  webpack(config) {
+  webpack(config, { isServer }) {
     config.resolve = config.resolve ?? {};
     config.resolve.alias = {
       ...(config.resolve.alias ?? {}),
+      // y-monaco imports Monaco's editor.api.js, which touches `window` at
+      // module scope. Client components are server-rendered, so keep the
+      // real binding out of the server graph; it is only constructed in the
+      // browser inside useEffect.
+      ...(isServer
+        ? {
+            "y-monaco": path.resolve(
+              import.meta.dirname,
+              "src/lib/compile/y-monaco-server-stub.js",
+            ),
+          }
+        : {}),
       "blake3-wasm/browser.js": path.resolve(
         import.meta.dirname,
         "src/lib/compile/blake3-stub.js",
