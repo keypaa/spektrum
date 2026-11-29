@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
-import { users } from "@spektrum/db/schema";
+import { projects, users } from "@spektrum/db/schema";
 import { validateProviderUserInfo } from "./oauth-gate";
 import { assertSignupAllowed, hasValidInvite } from "./signup-gate";
 import { createInvite } from "./invites";
+import { createProjectInvite } from "@/lib/share-tokens";
 import { auth } from "./auth";
 
 const run = Math.random().toString(36).slice(2, 10);
@@ -100,6 +101,25 @@ describe("closed-signup gate for OAuth creation", () => {
 
   it("stranger without invite is refused by hasValidInvite", async () => {
     expect(await hasValidInvite(`nobody-oauth-${run}.test`)).toBe(false);
+  });
+
+  it("project invite extends hasValidInvite for signup", async () => {
+    const email = `project-oauth-${run}.test`;
+    const [project] = await db
+      .insert(projects)
+      .values({ ownerId: ownerId, name: "Gate" })
+      .returning({ id: projects.id });
+    await createProjectInvite({
+      projectId: project!.id,
+      email,
+      role: "editor",
+      createdBy: ownerId,
+    });
+    const valid = await hasValidInvite(email);
+    expect(valid).toBe(true);
+    expect(() =>
+      assertSignupAllowed({ email, allowPublicSignup: false, hasValidInvite: valid }),
+    ).not.toThrow();
   });
 });
 
