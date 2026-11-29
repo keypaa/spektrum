@@ -131,3 +131,14 @@ that worktree is removed.
 These all touch Monaco / the editor shell / the composer, so they must be
 planned together to avoid keybinding and layout conflicts — especially 1/3/9/10
 (Ctrl+K, completions, inline AI menu, ghost text).
+
+12. **PDF selection should highlight the corresponding LaTeX source.** Prism
+    (screenshot: selected text on PDF page 5 highlights lines 195–199 in
+    `main.tex`) performs backward SyncTeX: select text in the compiled PDF and
+    the matching source lines are highlighted/revealed in the editor. Spektrum
+    already has a SyncTeX map and a `Go to PDF` jump (editor → PDF) via
+    `use-sync-jump` / `use-sync-scroll`; the backward direction (PDF → editor)
+    is missing. Need to decide the selection trigger (mouse-up vs. explicit
+    action), how to handle multi-line/multi-page matches, and what happens
+    when no SyncTeX map is available. Add to the Monaco/editor planning batch
+    since it touches `pdf-pane.tsx` and `editor-client.tsx`.
