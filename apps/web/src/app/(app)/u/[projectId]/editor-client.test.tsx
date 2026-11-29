@@ -1186,3 +1186,62 @@ describe("EditorClient inline AI wiring", () => {
     expect(chat.send).not.toHaveBeenCalled();
   });
 });
+
+describe("EditorClient live presence and collab status", () => {
+  const invited = [{ name: "Invited Ada", colour: "#112233" }];
+
+  beforeEach(() => {
+    collab.status = "connected";
+  });
+
+  async function openShare(): Promise<void> {
+    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+    await screen.findByRole("dialog", { name: 'Share "My Project"' });
+  }
+
+  it("does not show invited people as Here now when awareness is empty", async () => {
+    collab.participants = [];
+    renderShell({ collabEnabled: true, canInvite: true, participants: invited });
+    await openShare();
+
+    expect(screen.queryByText("Here now")).toBeNull();
+    expect(screen.queryAllByTestId("presence-avatar")).toHaveLength(0);
+  });
+
+  it("shows only awareness participants as Here now, never the RSC list", async () => {
+    collab.participants = [{ name: "Live Bea", colour: "#ff0044" }];
+    renderShell({ collabEnabled: true, canInvite: true, participants: invited });
+    await openShare();
+
+    const dialog = screen.getByRole("dialog", { name: 'Share "My Project"' });
+    const avatars = dialog.querySelectorAll('[data-testid="presence-avatar"]');
+    expect(avatars).toHaveLength(1);
+    expect(avatars[0]?.getAttribute("aria-label")).toBe("Live Bea");
+    expect(screen.queryByText("Invited Ada")).toBeNull();
+  });
+
+  it("does not render Reconnecting when the room is connected", async () => {
+    collab.status = "connected";
+    renderShell({ collabEnabled: true });
+    await screen.findByTestId("monaco-editor");
+
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
+    expect(screen.queryByTestId("collab-status")).toBeNull();
+  });
+
+  it("renders Reconnecting while the room is reconnecting", async () => {
+    collab.status = "reconnecting";
+    renderShell({ collabEnabled: true });
+    await screen.findByTestId("monaco-editor");
+
+    expect(screen.getByText("Reconnecting…")).toBeTruthy();
+  });
+
+  it("renders Offline when the room is offline", async () => {
+    collab.status = "offline";
+    renderShell({ collabEnabled: true });
+    await screen.findByTestId("monaco-editor");
+
+    expect(screen.getByText("Offline")).toBeTruthy();
+  });
+});

@@ -70,7 +70,12 @@ export class FakeRealtimeServer {
     url: string,
     protocols?: string | string[],
   ) => FakeSocket {
-    const server = this;
+    const trackSocket = (socket: FakeSocket, url: string) => {
+      this.sockets.push(socket);
+      this.openedUrls.push(url);
+    };
+    const handleFrame = (socket: FakeSocket, bytes: Uint8Array) =>
+      this.onFrame(socket, bytes);
     return class FakeWebSocket implements FakeSocket {
       static readonly CONNECTING = 0;
       static readonly OPEN = 1;
@@ -92,8 +97,7 @@ export class FakeRealtimeServer {
         readonly url: string,
         readonly protocols?: string | string[],
       ) {
-        server.sockets.push(this);
-        server.openedUrls.push(url);
+        trackSocket(this, url);
         // Handlers are attached synchronously by WebsocketProvider's
         // `setupWS`; opening in a microtask models a real network open and
         // guarantees the provider is listening when the socket opens.
@@ -109,7 +113,7 @@ export class FakeRealtimeServer {
           data instanceof Uint8Array
             ? data
             : new Uint8Array(data as unknown as ArrayBuffer);
-        server.onFrame(this, bytes);
+        handleFrame(this, bytes);
       }
 
       close(): void {
