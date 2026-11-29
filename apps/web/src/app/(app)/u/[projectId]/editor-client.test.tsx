@@ -1094,4 +1094,95 @@ describe("EditorClient inline AI wiring", () => {
       { timeout: 3000 },
     );
   });
+
+  it("deletes the destination when the source PATCH fails", async () => {
+    const created = { ...DOC, id: "d2", path: "moved.tex", content: "", updatedAt: "2026-11-29T01:00:00Z" };
+    fetchStub.mockImplementation(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      const method = init?.method ?? "GET";
+      if (target.includes("/documents") && method === "POST") {
+        return new Response(JSON.stringify({ document: created }), { status: 201 });
+      }
+      if (target.includes("/documents/d1") && method === "PATCH") {
+        return new Response("{}", { status: 409 });
+      }
+      if (target.includes("/documents/d2") && method === "PATCH") {
+        return new Response(JSON.stringify({ updatedAt: "2026-11-29T02:00:00Z" }), { status: 200 });
+      }
+      if (target.includes("/documents/d2") && method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(1, 1);
+
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Move to file" }));
+    const input = screen.getByRole("textbox", { name: "Destination path" }) as HTMLInputElement;
+    await userEvent.type(input, "moved.tex");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+
+    await waitFor(() =>
+      expect(
+        fetchStub.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes("/documents/d2") && (init as RequestInit | undefined)?.method === "DELETE",
+        ),
+      ).toBe(true),
+    );
+    // The compensating delete removes the destination from the workspace, so
+    // the user can retry the same path instead of hitting a duplicate guard.
+    expect(screen.queryByText("moved.tex")).toBeNull();
+    expect(await screen.findByText("conflict")).toBeTruthy();
+  });
+
+  it("refuses a create diff whose target already exists", async () => {
+    chat.parts = [
+      {
+        type: "diff",
+        id: "create-existing",
+        messageId: "m-create",
+        status: "pending",
+        proposal: {
+          path: "main.tex",
+          kind: "create",
+          hunks: [],
+          originalHash: "unused",
+          proposedContent: "overwrite",
+          reason: "test",
+        },
+      },
+    ];
+    renderShell();
+    await userEvent.click(screen.getByRole("button", { name: "Accept diff" }));
+
+    await waitFor(() => expect(state.acceptResult).toMatchObject({ ok: false }));
+    expect(String((state.acceptResult as { error?: string }).error)).toContain("already exists");
+    expect(
+      fetchStub.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes("/documents") &&
+          ["POST", "PATCH"].includes((init as RequestInit | undefined)?.method ?? ""),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("ignores inline actions when the selection belongs to another open file", async () => {
+    const notes: DocumentRecord = { ...DOC, id: "d2", path: "notes.tex", content: "notes" };
+    fetchStub.mockImplementation(
+      async () => new Response(JSON.stringify({ document: notes }), { status: 200 }),
+    );
+    renderShell({ documents: [...DOCS, notes] });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    // Capture the handler while main.tex is active: it carries that path in
+    // its closure, simulating a selection reported just before a model swap.
+    const staleHandler = state.selectionHandler!;
+    await userEvent.click(screen.getByText("notes.tex"));
+    await waitFor(() => expect(state.monacoProps?.path).toBe("notes.tex"));
+    act(() => staleHandler({ startLine: 1, endLine: 1 }));
+
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Proofread" }));
+    expect(chat.send).not.toHaveBeenCalled();
+  });
 });

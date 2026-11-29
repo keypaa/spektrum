@@ -16,7 +16,7 @@ const createSchema = z
     path: z.string().min(1).max(200),
     startLine: z.number().int().min(1),
     endLine: z.number().int().min(1),
-    quote: z.string().min(1),
+    quote: z.string().trim().min(1),
     body: z.string().trim().min(1),
   })
   .refine((value) => value.endLine >= value.startLine, {

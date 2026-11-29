@@ -96,6 +96,12 @@ describe("POST /api/projects/:id/comments", () => {
     expect(createComment).not.toHaveBeenCalled();
   });
 
+  it("rejects a whitespace-only quote with 400", async () => {
+    const res = await POST(req(url, "POST", { ...body, quote: "   " }), ctx());
+    expect(res.status).toBe(400);
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
   it("403s a viewer and a link guest", async () => {
     state.role = "viewer";
     expect((await POST(req(url, "POST", body), ctx())).status).toBe(403);

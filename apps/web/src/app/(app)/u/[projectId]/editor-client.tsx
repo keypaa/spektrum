@@ -1058,7 +1058,10 @@ export function EditorClient({
     };
   }, [reviewingPart, activePath, buffer]);
 
-  const diffContext = (part: DiffPart): DiffAcceptContext => {
+  const diffContext = (
+    part: DiffPart,
+    onCreated?: (doc: { id: string; path: string }) => void,
+  ): DiffAcceptContext => {
     // AI hunks on the active room document go into Y.Text; a legacy PATCH
     // there would 409 against the room marker (and could clobber merged text).
     // Creates are a fresh document with no room yet, so they still use the API.
@@ -1066,6 +1069,19 @@ export function EditorClient({
       collabMode === "collab" &&
       part.proposal.kind === "replace" &&
       part.proposal.path === activePathRef.current;
+    let createdInContextId: string | null = null;
+    // acceptDiff reuses an existing row for a create proposal instead of
+    // calling ctx.create. Guard both entry points so a concurrent file can
+    // never be overwritten, while still allowing the row we just created.
+    const assertCreateTargetFree = (): void => {
+      if (part.proposal.kind !== "create") return;
+      const existing = docsRef.current.find(
+        (doc) => doc.path === part.proposal.path,
+      );
+      if (existing && existing.id !== createdInContextId) {
+        throw new Error(DUPLICATE_PATH_MESSAGE);
+      }
+    };
     return {
       projectId: project.id,
       activePath: activePathRef.current,
@@ -1085,13 +1101,23 @@ export function EditorClient({
         ? // The Y.Text write above is the persistence; the server projects it
           // into documents.content before the next compile/export.
           async () => ({ updatedAt: baselineRef.current })
-        : (documentId, content, baseUpdatedAt) =>
-            saveDocumentRequest(project.id, documentId, content, baseUpdatedAt),
+        : async (documentId, content, baseUpdatedAt) => {
+            assertCreateTargetFree();
+            return saveDocumentRequest(
+              project.id,
+              documentId,
+              content,
+              baseUpdatedAt,
+            );
+          },
       create: async (path) => {
+        assertCreateTargetFree();
         const doc = await createDocumentRequest(project.id, path);
+        createdInContextId = doc.id;
         setDocs((prev) =>
           [...prev.filter((d) => d.path !== doc.path), doc].sort(byPath),
         );
+        onCreated?.(doc);
         // Leave the buffer alone: the new file is opened explicitly (the row
         // click), which loads it from the server with the saved content.
         return { id: doc.id, updatedAt: doc.updatedAt };
@@ -1142,7 +1168,16 @@ export function EditorClient({
         error: "Open the file first before accepting changes in a shared project.",
       };
     }
-    return acceptDiff(part, diffContext(part));
+    try {
+      return await acceptDiff(part, diffContext(part));
+    } catch (error) {
+      // A duplicate-create guard (or a failed PATCH) is a user-facing result,
+      // not an unhandled rejection in the diff widget.
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   };
 
   const patchDecision = async (
@@ -1175,21 +1210,33 @@ export function EditorClient({
   // --- Inline AI menu actions (design §Goals) -----------------------------
   const closeInlineMenu = () => setInlineAnchorNode(null);
 
-  const selectedText = (): string => {
-    if (!selection) return "";
+  // A selection reported just before a model swap still carries the old path.
+  // Never apply an inline action to a file the editor no longer shows.
+  const activeSelection = () =>
+    selection && selection.path === activePathRef.current ? selection : null;
+
+  const selectedText = (range: { startLine: number; endLine: number }): string => {
     const lines = (editorRef.current?.getValue() ?? bufferRef.current).split("\n");
-    return lines.slice(selection.startLine - 1, selection.endLine).join("\n");
+    return lines.slice(range.startLine - 1, range.endLine).join("\n");
   };
 
   const sendInline = (prompt: string, displayText: string): void => {
-    if (!selection) return;
+    const target = activeSelection();
+    if (!target) {
+      closeInlineMenu();
+      return;
+    }
     closeInlineMenu();
-    chat.send(prompt, "Medium", [selection.path], displayText, selection);
+    chat.send(prompt, "Medium", [target.path], displayText, target);
   };
 
   const addComment = async (): Promise<void> => {
-    if (!selection) return;
-    const quote = selectedText();
+    const target = activeSelection();
+    if (!target) {
+      closeInlineMenu();
+      return;
+    }
+    const quote = selectedText(target);
     // A comment is anchored to text, not merely to a cursor position.
     if (!quote.trim()) return;
     closeInlineMenu();
@@ -1197,7 +1244,7 @@ export function EditorClient({
       const res = await fetch(`/api/projects/${project.id}/comments`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...selection, quote, body: "Please review this selection." }),
+        body: JSON.stringify({ ...target, quote, body: "Please review this selection." }),
       });
       if (!res.ok) return;
       setPanel("Comments");
@@ -1208,17 +1255,26 @@ export function EditorClient({
   };
 
   const moveSelectionToFile = async (target: string): Promise<void> => {
-    if (!selection) return;
+    const selectedRange = activeSelection();
+    if (!selectedRange) {
+      closeInlineMenu();
+      return;
+    }
     // Re-check against the live document list: a stale dialog list must never
     // let a move overwrite an existing path (review focus).
     if (docsRef.current.some((doc) => doc.path === target)) {
       throw new Error(DUPLICATE_PATH_MESSAGE);
     }
-    const source = selection.path;
+    const source = selectedRange.path;
     const current = editorRef.current?.getValue() ?? bufferRef.current;
     const lines = current.split("\n");
-    const selected = lines.slice(selection.startLine - 1, selection.endLine).join("\n");
-    const remainder = [...lines.slice(0, selection.startLine - 1), ...lines.slice(selection.endLine)].join("\n");
+    const selected = lines
+      .slice(selectedRange.startLine - 1, selectedRange.endLine)
+      .join("\n");
+    const remainder = [
+      ...lines.slice(0, selectedRange.startLine - 1),
+      ...lines.slice(selectedRange.endLine),
+    ].join("\n");
     const hash = await sha256Hex(current);
     const part = (
       path: string,
@@ -1234,18 +1290,55 @@ export function EditorClient({
     });
 
     // Both halves go through the same acceptDiff path as an AI proposal, so
-    // rooms, baselines and saves behave identically.
+    // rooms, baselines and saves behave identically. If the source half fails,
+    // compensate by deleting the destination we created: leaving it behind
+    // would duplicate the text and block a retry with the same path.
+    let createdDocId: string | null = null;
+    const rollback = async () => {
+      if (!createdDocId) return;
+      const id = createdDocId;
+      createdDocId = null;
+      try {
+        await deleteDocumentRequest(project.id, id);
+        setDocs((prev) => prev.filter((doc) => doc.id !== id));
+      } catch {
+        // Best effort: the original error is the one worth surfacing.
+      }
+    };
     const createPart = part(target, "create", [], selected);
-    const created = await acceptDiff(createPart, diffContext(createPart));
-    if (!created.ok) throw new Error(created.error);
+    let created: { ok: true } | { ok: false; error: string };
+    try {
+      created = await acceptDiff(
+        createPart,
+        diffContext(createPart, (doc) => {
+          createdDocId = doc.id;
+        }),
+      );
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    if (!created.ok) {
+      await rollback();
+      throw new Error(created.error);
+    }
     const sourcePart = part(
       source,
       "replace",
       structuredPatch(source, source, current, remainder, source, source).hunks,
       remainder,
     );
-    const removed = await acceptDiff(sourcePart, diffContext(sourcePart));
-    if (!removed.ok) throw new Error(removed.error);
+    let removed: { ok: true } | { ok: false; error: string };
+    try {
+      removed = await acceptDiff(sourcePart, diffContext(sourcePart));
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    if (!removed.ok) {
+      await rollback();
+      throw new Error(removed.error);
+    }
     closeInlineMenu();
     setPanel(null);
     void afterMutation();
