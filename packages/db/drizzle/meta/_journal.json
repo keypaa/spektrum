@@ -43,6 +43,13 @@
       "when": 1795898462589,
       "tag": "0005_strange_giant_man",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795968364456,
+      "tag": "0006_keen_smiling_tiger",
+      "breakpoints": true
     }
   ]
 }

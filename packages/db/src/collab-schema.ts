@@ -8,6 +8,7 @@ import {
   customType,
   index,
   inet,
+  integer,
   pgEnum,
   pgTable,
   primaryKey,
@@ -111,6 +112,38 @@ export const yjsSnapshots = pgTable(
       .notNull(),
   },
   (table) => [primaryKey({ columns: [table.projectId, table.documentId] })],
+);
+
+// Simple project-level comments anchored to a selected LaTeX line range.
+// These are notes, not review threads (design §Non-goals); `resolvedAt` is the
+// only lifecycle state. Comment authors are registered users — link guests
+// cannot be attributed to a users row, and anonymous commenting is a non-goal.
+export const projectComments = pgTable(
+  "project_comments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    startLine: integer("start_line").notNull(),
+    endLine: integer("end_line").notNull(),
+    quote: text("quote").notNull(),
+    body: text("body").notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("project_comments_project_created_idx").on(
+      table.projectId,
+      table.createdAt,
+    ),
+  ],
 );
 
 export const feedback = pgTable("feedback", {
