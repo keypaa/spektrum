@@ -1,7 +1,7 @@
 # Follow-ups after the collaboration/sharing release (2026-11-29)
 
 Deployed to `https://spektrum-olive.vercel.app` from `free-serverless-deploy`
-at merge commit `a750ddf`. `main` untouched. Migration `0005_strange_giant_man`
+(latest `0d9dbf1`; collaboration merge `a750ddf`). `main` untouched. Migration `0005_strange_giant_man`
 applied to Neon. These items are deliberately deferred.
 
 ## A. Residual code minors from the final review
@@ -92,3 +92,15 @@ that worktree is removed.
    and does not show up in the file list or compile inputs.
 7. **Ctrl+K and completion overlap.** Both new editor affordances touch Monaco
    keybindings/completions; design them together to avoid keybinding conflicts.
+
+## D. Fixed on 2026-11-29 after the owner's production test
+
+- Email invites now return a copyable `/join/<token>` link in the Share dialog
+  (shown immediately after creation; no email provider exists).
+- People/pending invites now have can-view/can-edit/remove menus for the owner.
+- Share link redemption moved into `GET /api/share/redeem` (a Route Handler)
+  because Next 16 forbids `cookies().set()` inside a Server Component page.
+- `/u/[projectId]` SSR crash (`window is not defined` from `y-monaco`) fixed by
+  aliasing `y-monaco` to a server-only stub in `next.config.ts` for server
+  builds; the real binding still loads in the browser.
+- `/api/share/redeem` added to the `proxy.ts` public pre-filter.
