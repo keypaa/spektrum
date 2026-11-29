@@ -17,10 +17,13 @@ vi.mock("next/navigation", () => ({
 // module into the test.
 const state = vi.hoisted(() => ({
   selectionHandler: null as null | ((range: unknown) => void),
+  changeHandler: null as null | ((value: string) => void),
   monacoProps: null as Record<string, unknown> | null,
   revealRange: vi.fn(),
   composerProps: null as Record<string, unknown> | null,
   flush: vi.fn(async () => undefined),
+  schedule: vi.fn(),
+  autosaveOptions: null as Record<string, unknown> | null,
   pdfViewerProps: null as Record<string, unknown> | null,
 }));
 
@@ -43,6 +46,7 @@ vi.mock("next/dynamic", () => ({
         return <div data-testid="pdf-viewer" />;
       }
       state.selectionHandler = props.onSelectionChange as (range: unknown) => void;
+      state.changeHandler = props.onChange as (value: string) => void;
       state.monacoProps = props;
       useImperativeHandle(ref, () => ({ revealRange: state.revealRange }));
       return <div data-testid="monaco-editor" />;
@@ -57,11 +61,14 @@ vi.mock("./composer/composer", () => ({
 }));
 
 vi.mock("./use-autosave", () => ({
-  useAutosave: () => ({
-    schedule: vi.fn(),
-    flush: state.flush,
-    isDirty: () => false,
-  }),
+  useAutosave: (options: Record<string, unknown>) => {
+    state.autosaveOptions = options;
+    return {
+      schedule: state.schedule,
+      flush: state.flush,
+      isDirty: () => false,
+    };
+  },
 }));
 
 vi.mock("@/lib/render-client", () => ({
@@ -459,6 +466,13 @@ describe("EditorClient share wiring", () => {
 });
 
 describe("EditorClient collaboration path selection", () => {
+  beforeEach(() => {
+    state.changeHandler = null;
+    state.monacoProps = null;
+    state.autosaveOptions = null;
+    state.schedule.mockClear();
+  });
+
   it("selects the collab path for an eligible full document when collabEnabled", () => {
     // DOC is a fresh inline .tex: blobKey null and kind tex.
     renderShell({ collabEnabled: true });
@@ -524,5 +538,31 @@ describe("EditorClient collaboration path selection", () => {
     renderShell({ role: "viewer", readOnly: true });
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
     expect(state.monacoProps?.readOnly).toBe(true);
+  });
+
+  // Staged gap (Task 7 → Task 9): the collab path has no Yjs hook yet, so no
+  // principal may edit — otherwise autosave is inert and their text is lost.
+  it("blocks edits and shows a notice in collab mode for every principal", async () => {
+    renderShell({ collabEnabled: true, role: "editor", readOnly: false });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(collabMode()).toBe("collab");
+    expect(state.monacoProps?.readOnly).toBe(true);
+    expect(screen.getByTestId("collab-pending-notice").textContent).toContain(
+      "Saving is unavailable until collaboration is wired",
+    );
+    // The legacy hook is deliberately inert on this branch.
+    expect(state.autosaveOptions?.documentId).toBe("");
+  });
+
+  it("keeps solo-project autosave editable and unsaved edits scheduled", async () => {
+    renderShell({ collabEnabled: false, role: "owner", readOnly: false });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(collabMode()).toBe("legacy");
+    expect(state.monacoProps?.readOnly).toBe(false);
+    expect(screen.queryByTestId("collab-pending-notice")).toBeNull();
+    expect(state.autosaveOptions?.documentId).toBe("d1");
+
+    act(() => state.changeHandler!("edited in a solo project"));
+    expect(state.schedule).toHaveBeenCalledTimes(1);
   });
 });

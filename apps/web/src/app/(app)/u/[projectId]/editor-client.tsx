@@ -322,8 +322,9 @@ export function EditorClient({
   const activeDoc = docs.find((d) => d.path === activePath) ?? null;
   // Decision 21: gate on the full active record (blobKey and content), never
   // on DocumentSummary.kind alone — an inline .tex and a blob-backed .tex
-  // share the same kind. Task 9 mounts useCollabDocument at this branch; for
-  // now the legacy autosave stays active only on the non-collab path.
+  // share the same kind. Task 9 mounts useCollabDocument at this branch;
+  // until then the collab path is read-only with a visible notice, so no
+  // edit can be made or lost while legacy autosave is inert there.
   const collabMode =
     collabEnabled && activeDoc && canUseRoom(activeDoc) ? "collab" : "legacy";
   // Binary documents have no editor buffer: PDFs go to the canvas viewer and
@@ -407,9 +408,10 @@ export function EditorClient({
 
   const autosave = useAutosave({
     projectId: project.id,
-    // Room-backed documents move to useCollabDocument in Task 9. Leaving the
-    // id empty makes useAutosave's send() a no-op, so a stale legacy save
-    // cannot clobber merged Y.Text. Solo projects keep the existing path.
+    // TODO(Task 9): collab rooms are not wired to useCollabDocument yet — edits here are intentionally blocked until the hook is mounted.
+    // Leaving the id empty makes useAutosave's send() a no-op, so a stale
+    // legacy save cannot clobber merged Y.Text. Monaco is read-only on this
+    // branch and a visible notice explains the gap. Solo projects are unchanged.
     documentId: collabMode === "collab" || preview ? "" : activeDoc?.id ?? "",
     // The editor is the source of truth for the live buffer; React state lags
     // a render behind it, and an unload-flush cannot afford that lag.
@@ -1284,7 +1286,16 @@ export function EditorClient({
               </DropdownMenu>
             }
             status={
-              saveNote ? (
+              /* TODO(Task 9): remove this notice and the collabMode readOnly gate once useCollabDocument is mounted; editing resumes with the hook. */
+              collabMode === "collab" ? (
+                <span
+                  role="status"
+                  data-testid="collab-pending-notice"
+                  className="flex-none text-xs text-[color:var(--fg-warning)]"
+                >
+                  Saving is unavailable until collaboration is wired
+                </span>
+              ) : saveNote ? (
                 <span
                   role="status"
                   aria-live="polite"
@@ -1342,7 +1353,13 @@ export function EditorClient({
               // loaded; typing into the empty placeholder would replace the
               // real file with what was typed. Viewers stay read-only even
               // after they connect to a room (the server enforces it too).
-              readOnly={activePath !== loadedPath || readOnly || role === "viewer"}
+              // TODO(Task 9): collab rooms are not wired to useCollabDocument yet — edits here are intentionally blocked until the hook is mounted.
+              readOnly={
+                collabMode === "collab" ||
+                activePath !== loadedPath ||
+                readOnly ||
+                role === "viewer"
+              }
               onChange={onBufferChange}
               onCursorChange={onCursor}
               onSelectionChange={(range) => {
