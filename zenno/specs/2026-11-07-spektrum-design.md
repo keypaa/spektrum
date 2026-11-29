@@ -41,6 +41,12 @@ hooks we leave in place so they can be added without re-architecting.
 - Beta program, Discord, feedback widget, migration-guide marketing surfaces.
 - Mobile/touch layout.
 
+> **Update (2026-11-28):** Real-time multi-user collaboration, sharing and the
+> feedback widget above are no longer deferred — the collaboration/sharing
+> design promoted them to shipped features (see §14 and
+> `zenno/plans/2026-11-28-collaboration-sharing.md`). The rest of the list is
+> unchanged.
+
 ---
 
 ## 2. Sources of truth
@@ -194,7 +200,7 @@ pinned and §3.5 for the Next.js 16 behaviours an implementer must not get wrong
 | Auth adapter | `@better-auth/drizzle-adapter` | **1.7.18** | First-class Drizzle support; the adapter follows Better Auth's own versioning, so it is pinned at the same version as `better-auth` |
 | Queue | Redis 7 + BullMQ | latest | Compile jobs |
 | Storage | S3-compatible (MinIO dev, R2/S3 prod) | latest | Prism uploads/downloads archives |
-| Realtime | SSE for compile progress and AI streaming | — | Collaboration deferred |
+| Realtime | SSE for compile progress and AI streaming; **Yjs + y-websocket over WebSockets** (added 2026-11-28) | — | Collaboration was deferred, promoted 2026-11-28 (§14) |
 | Tests | Vitest **5.1.0**, Playwright **1.65.0** | — | Visual regression against screenshots |
 | Hashing | `@node-rs/argon2` | **2.2.2** | N-API prebuilt binaries, no toolchain |
 
@@ -1749,13 +1755,21 @@ import the 2026-11-05 archive, export, re-import, diff every `.tex` byte.
 
 | Deferred | Hook left in place |
 |---|---|
-| Realtime collaboration | `documents.content` per file; a `yjs_updates` table can be added later; tab/awareness UI reads `project_members` |
+| ~~Realtime collaboration~~ — **promoted 2026-11-28** | `yjs_updates` / `yjs_snapshots` tables, `/api/realtime/<projectId>` rooms, awareness/presence UI and the Monaco/Yjs binding now ship |
 | Comments | `Project Info` tab renders, empty state only |
 | Versions UI | snapshots written on every successful compile |
 | Zotero | Integrations card present, button disabled |
 | Voice | composer icon present, disabled with tooltip |
 | Literature search | tool slot reserved in §12.4 |
-| Sharing | dialog present, `Invite` disabled |
+| ~~Sharing~~ — **promoted 2026-11-28** | Share dialog is live: email invites (`project_invites`, `editor`/`viewer`) and link mode with a signed `spektrum_link_access` cookie |
+
+> **Update (2026-11-28):** Realtime collaboration and sharing are no longer
+> deferred. The collaboration/sharing design promoted both to shipped features
+> (tasks 1–10 of `zenno/plans/2026-11-28-collaboration-sharing.md`); the "hook"
+> column above now describes shipped behaviour for those two rows. Comments,
+> Versions UI, Zotero, Voice and Literature search remain deferred. Deployment
+> behaviour is documented in
+> [`docs/serverless-deployment.md`](../../docs/serverless-deployment.md) §11.
 
 ---
 
@@ -1890,7 +1904,7 @@ them and the spec changes accordingly.
 | D5 | Prism conversations are imported when `items[]` exists, skipped otherwise | Verified: 7 of 18 exports carry transcripts, 11 say `unsupported` |
 | D6 | `uploads/` and `prism-uploads/` contents are re-rooted with `\includegraphics` rewritten | Otherwise every imported paper breaks its figures |
 | D7 | Export mirrors Prism's archive layout | Makes round-trip an acceptance test |
-| D8 | Collaboration, comments, versions UI, Zotero, voice deferred | Not in the user's must-haves; hooks retained |
+| D8 | ~~Collaboration~~ (promoted 2026-11-28), comments, versions UI, Zotero, voice deferred | Not in the user's must-haves; hooks retained |
 | D9 | `Crixet Sans` shipped verbatim | Exact type is the point of the reproduction; private use |
 | D10 | Shutdown banner implemented behind a flag, default off | It is Prism's message, not ours |
 | D11 | LLM traffic goes through the Kilo Code gateway over the OpenAI-compatible API | The owner already has a key; reasoning levels are supported |
