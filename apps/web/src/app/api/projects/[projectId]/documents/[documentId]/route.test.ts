@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   needed: [] as string[],
   sharingChecks: 0,
   calls: [] as Array<Record<string, unknown>>,
+  yjsRoom: false,
 }));
 
 const guest = () => ({ kind: "guest" as const, id: "guest-abc", projectId: PROJECT_ID, displayName: "Guest ABCD", colour: "#e0567b" });
@@ -50,12 +51,21 @@ vi.mock("@/lib/documents", () => ({
   DocumentPathError: class DocumentPathError extends Error {},
   ProjectNotFoundError: class ProjectNotFoundError extends Error {},
   StaleDocumentError: class StaleDocumentError extends Error {},
+  YjsRoomError: class YjsRoomError extends Error {},
   getDocumentByIdForProject: vi.fn(async (projectId: string, documentId: string) => {
     state.calls.push({ fn: "getDocumentByIdForProject", projectId, documentId });
     return { id: documentId, path: "main.tex", kind: "tex", content: "x", blobKey: null, updatedAt: "2026-01-01T00:00:00Z" };
   }),
   saveDocument: vi.fn(async (ownerId: string, projectId: string, documentId: string) => {
     state.calls.push({ fn: "saveDocument", ownerId, projectId, documentId });
+    return { documentId, updatedAt: "2026-01-02T00:00:00Z", revisionHash: "a".repeat(64) };
+  }),
+  saveDocumentLegacy: vi.fn(async (ownerId: string, projectId: string, documentId: string) => {
+    state.calls.push({ fn: "saveDocumentLegacy", ownerId, projectId, documentId });
+    if (state.yjsRoom) {
+      const { YjsRoomError } = await import("@/lib/documents");
+      throw new YjsRoomError();
+    }
     return { documentId, updatedAt: "2026-01-02T00:00:00Z", revisionHash: "a".repeat(64) };
   }),
   deleteDocument: vi.fn(async (ownerId: string, projectId: string, documentId: string) => {
@@ -65,7 +75,7 @@ vi.mock("@/lib/documents", () => ({
 }));
 
 import { PATCH, DELETE } from "./route";
-import { saveDocument, deleteDocument } from "@/lib/documents";
+import { saveDocument, saveDocumentLegacy, deleteDocument } from "@/lib/documents";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -76,6 +86,7 @@ beforeEach(() => {
   state.needed = [];
   state.sharingChecks = 0;
   state.calls = [];
+  state.yjsRoom = false;
 });
 
 const req = (url: string, method = "GET", body?: unknown) =>
@@ -97,7 +108,14 @@ describe("PATCH /api/projects/:id/documents/:documentId", () => {
     expect(res.status).toBe(200);
     expect(state.needed).toEqual(["editor"]);
     expect(state.sharingChecks).toBe(0);
-    expect(saveDocument).toHaveBeenCalledWith("owner-1", PROJECT_ID, DOC_ID, "hello", body.baseUpdatedAt);
+    expect(saveDocumentLegacy).toHaveBeenCalledWith("owner-1", PROJECT_ID, DOC_ID, "hello", body.baseUpdatedAt);
+  });
+
+  it("409s a legacy PATCH when a Yjs marker exists", async () => {
+    state.yjsRoom = true;
+    const res = await PATCH(req(docUrl, "PATCH", body), ctxDoc());
+    expect(res.status).toBe(409);
+    expect(saveDocumentLegacy).toHaveBeenCalled();
   });
 
   it("403s a viewer member", async () => {

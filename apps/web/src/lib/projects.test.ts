@@ -1,8 +1,11 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
 import { documents, folders, projects, projectMembers, users } from "@spektrum/db/schema";
+import * as Y from "yjs";
 import { BLANK_MAIN_TEX, EXAMPLE_MAIN_TEX } from "./templates";
+import { ROOM_TEXT_KEY } from "./collab-room";
+import { appendUpdate, loadRoom } from "./yjs-store";
 import type { LinkClaims } from "./access";
 import {
   createFolder,
@@ -235,6 +238,28 @@ describe("duplicateProject", () => {
       .from(documents)
       .where(eq(documents.projectId, sourceId));
     expect(sourceDocs).toHaveLength(2);
+  });
+
+  it("copies projected text from a room whose batch has not flushed", async () => {
+    const ownerId = await makeOwner();
+    const created = await createProject(ownerId, "Live", "blank");
+    const [sourceRow] = await db
+      .select({ mainDocumentId: projects.mainDocumentId })
+      .from(projects)
+      .where(eq(projects.id, created.id));
+    const mainId = sourceRow!.mainDocumentId!;
+    await loadRoom(created.id, mainId);
+    const remote = new Y.Doc();
+    remote.getText(ROOM_TEXT_KEY).insert(0, "MERGED DUPLICATE");
+    await appendUpdate(created.id, mainId, Y.encodeStateAsUpdate(remote));
+
+    const copy = await duplicateProject(ownerId, created.id, "Copy of Live");
+
+    const [copied] = await db
+      .select({ content: documents.content })
+      .from(documents)
+      .where(and(eq(documents.projectId, copy.id), eq(documents.path, "main.tex")));
+    expect(copied!.content).toContain("MERGED DUPLICATE");
   });
 
   it("refuses to duplicate another owner's project", async () => {

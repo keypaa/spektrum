@@ -12,6 +12,7 @@ import { db } from "@spektrum/db";
 import { documents, yjsSnapshots, yjsUpdates } from "@spektrum/db/schema";
 import { revisionHash } from "@spektrum/shared/revision";
 import { ROOM_TEXT_KEY } from "./collab-room";
+import { projectDocumentContent } from "./documents";
 
 /** The single Y.Text every room binds. Task 9's client uses the same constant. */
 export { ROOM_TEXT_KEY };
@@ -189,17 +190,46 @@ export async function flushRoom(projectId: string, documentId: string): Promise<
 }
 
 /**
- * Project-wide barrier used by compile/export: compact every eligible inline
- * text room, then return the revision hash recomputed from the database.
+ * Project-wide barrier used by compile/export. Every inline text room is
+ * compacted and — when it has a snapshot marker — its merged Y.Text is
+ * projected into `documents.content`, the column those consumers read. The
+ * projection deliberately comes *after* compaction so an update still sitting
+ * in `yjs_updates` (a socket whose batch has not flushed) is included.
+ *
+ * Only rooms that already exist are projected: creating a marker for every
+ * legacy document here would make a solo editor's next save look Yjs-backed.
+ * The revision hash is recomputed last, so callers can compare against the
+ * post-projection state.
  */
 export async function flushProject(projectId: string): Promise<string> {
   const docs = await db
-    .select({ id: documents.id, kind: documents.kind, blobKey: documents.blobKey })
+    .select({
+      id: documents.id,
+      kind: documents.kind,
+      blobKey: documents.blobKey,
+      content: documents.content,
+    })
     .from(documents)
     .where(eq(documents.projectId, projectId));
   for (const doc of docs) {
-    if (doc.blobKey == null && TEXT_KINDS.includes(doc.kind)) {
-      await flushRoom(projectId, doc.id);
+    if (doc.blobKey != null || !TEXT_KINDS.includes(doc.kind)) continue;
+    await flushRoom(projectId, doc.id);
+
+    const [marker] = await db
+      .select({ documentId: yjsSnapshots.documentId })
+      .from(yjsSnapshots)
+      .where(
+        and(
+          eq(yjsSnapshots.projectId, projectId),
+          eq(yjsSnapshots.documentId, doc.id),
+        ),
+      )
+      .limit(1);
+    if (!marker) continue;
+
+    const text = await roomText(projectId, doc.id);
+    if (doc.content !== text) {
+      await projectDocumentContent(projectId, doc.id, text);
     }
   }
   const final = await db

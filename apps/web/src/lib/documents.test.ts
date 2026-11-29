@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
-import { documents, projects, users } from "@spektrum/db/schema";
+import { documents, projects, users, yjsSnapshots } from "@spektrum/db/schema";
 
 // uploadFiles writes binaries to object storage; these tests only assert the
 // database side (inline vs blob), so keep them off the network.
@@ -27,10 +27,13 @@ import {
   listTree,
   listTreeForProject,
   normalizeDocumentPath,
+  projectDocumentContent,
   renameDocument,
   saveDocument,
+  saveDocumentLegacy,
   seedProjectDocuments,
   uploadFiles,
+  YjsRoomError,
 } from "./documents";
 import { revisionHash } from "@spektrum/shared/revision";
 import { BLANK_MAIN_TEX, EXAMPLE_MAIN_TEX } from "./templates";
@@ -526,6 +529,78 @@ describe("listRevisionDocuments", () => {
     expect(docs).toEqual([]);
   });
 });
+describe("projectDocumentContent", () => {
+  it("overwrites without a baseline and bumps projects.updated_at", async () => {
+    const ownerId = await makeOwner();
+    const projectId = await makeProject(ownerId);
+    const doc = await createDocument(ownerId, projectId, "main.tex");
+    await saveDocument(ownerId, projectId, doc.id, "old", doc.updatedAt);
+    const before = (
+      await db
+        .select({ updatedAt: projects.updatedAt })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+    )[0]!.updatedAt;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    await projectDocumentContent(projectId, doc.id, "projected");
+
+    expect((await getDocumentById(ownerId, projectId, doc.id))?.content).toBe(
+      "projected",
+    );
+    const after = (
+      await db
+        .select({ updatedAt: projects.updatedAt })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+    )[0]!.updatedAt;
+    expect(after.getTime()).toBeGreaterThan(before.getTime());
+  });
+
+  it("ignores a document from another project", async () => {
+    const ownerId = await makeOwner();
+    const a = await makeProject(ownerId, "A");
+    const b = await makeProject(ownerId, "B");
+    const doc = await createDocument(ownerId, a, "main.tex");
+
+    await projectDocumentContent(b, doc.id, "injected");
+
+    expect((await getDocumentByIdForProject(a, doc.id))?.content).toBeNull();
+  });
+});
+
+describe("saveDocumentLegacy", () => {
+  it("rejects a Yjs-backed document without writing", async () => {
+    const ownerId = await makeOwner();
+    const projectId = await makeProject(ownerId);
+    const doc = await createDocument(ownerId, projectId, "main.tex");
+    const first = await saveDocument(ownerId, projectId, doc.id, "legacy", doc.updatedAt);
+    await db.insert(yjsSnapshots).values({
+      projectId,
+      documentId: doc.id,
+      state: new Uint8Array([1, 2, 3]),
+      updatesThrough: 0,
+    });
+
+    await expect(
+      saveDocumentLegacy(ownerId, projectId, doc.id, "hijack", first.updatedAt),
+    ).rejects.toBeInstanceOf(YjsRoomError);
+
+    expect((await getDocumentById(ownerId, projectId, doc.id))?.content).toBe("legacy");
+  });
+
+  it("still saves a document without a room marker", async () => {
+    const ownerId = await makeOwner();
+    const projectId = await makeProject(ownerId);
+    const doc = await createDocument(ownerId, projectId, "main.tex");
+
+    const result = await saveDocumentLegacy(ownerId, projectId, doc.id, "ok", doc.updatedAt);
+
+    expect(result.documentId).toBe(doc.id);
+    expect((await getDocumentById(ownerId, projectId, doc.id))?.content).toBe("ok");
+  });
+});
+
 describe("principal-aware project-scoped reads", () => {
   it("reads the full tree and documents by path/id without an owner check", async () => {
     const ownerId = await makeOwner();

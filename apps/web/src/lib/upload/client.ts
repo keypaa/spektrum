@@ -17,6 +17,8 @@ export type R2UploadInput = {
   ext: string;
   /** Only used to give a failing upload useful context in the UI. */
   projectId?: string;
+  /** Override the signing route (render artifacts are project-scoped). */
+  signPath?: string;
 };
 
 async function readError(res: Response): Promise<string> {
@@ -35,9 +37,10 @@ export async function uploadBytesToR2({
   kind,
   ext,
   projectId,
+  signPath = "/api/uploads/sign",
 }: R2UploadInput): Promise<string> {
   const scope = projectId ? ` for project ${projectId}` : "";
-  const signRes = await fetch("/api/uploads/sign", {
+  const signRes = await fetch(signPath, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({

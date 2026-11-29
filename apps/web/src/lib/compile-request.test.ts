@@ -29,7 +29,11 @@ vi.mock("./documents", () => ({
 }));
 vi.mock("./projects", () => ({ getProject: mocks.project }));
 
-import { enqueueProjectCompile } from "./compile-request";
+import {
+  enqueueProjectCompile,
+  enqueueProjectCompileForPrincipal,
+} from "./compile-request";
+import type { ProjectAccess } from "./access";
 
 const emptyChain = {
   from: () => emptyChain,
@@ -94,5 +98,53 @@ describe("enqueueProjectCompile", () => {
     expect(result).toEqual({ kind: "rate_limited", retryAfterMs: 1234 });
     expect(mocks.redisSet).not.toHaveBeenCalled();
     expect(mocks.enqueueCompile).not.toHaveBeenCalled();
+  });
+});
+
+describe("enqueueProjectCompileForPrincipal", () => {
+  const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+  const guestAccess = (id = "guest-abc"): ProjectAccess => ({
+    principal: {
+      kind: "guest",
+      id,
+      projectId: PROJECT_ID,
+      displayName: "Guest ABCD",
+      colour: "#e0567b",
+    },
+    project: { id: PROJECT_ID, ownerId: "owner-1" },
+    role: "editor",
+  });
+
+  it("lets a guest compile via the verified project access without an owner lookup", async () => {
+    const result = await enqueueProjectCompileForPrincipal(
+      guestAccess(),
+      "main.tex",
+    );
+
+    expect(result.kind).toBe("enqueued");
+    expect(mocks.project).not.toHaveBeenCalled();
+    expect(mocks.document).toHaveBeenCalledWith(PROJECT_ID, "main.tex");
+  });
+
+  it("charges the compile budget to the guest, never the project owner", async () => {
+    await enqueueProjectCompileForPrincipal(guestAccess(), "main.tex");
+
+    const keys = mocks.consume.mock.calls.map((call) => call[0]);
+    expect(keys).toEqual([
+      "compileHourly:guest-guest-abc",
+      "compile:guest-guest-abc",
+    ]);
+    expect(keys.some((key) => String(key).includes("owner-1"))).toBe(false);
+  });
+
+  it("falls back to the forwarded IP hop when a guest has no id", async () => {
+    await enqueueProjectCompileForPrincipal(guestAccess(""), "main.tex", {
+      ipHop: "203.0.113.7",
+    });
+
+    expect(mocks.consume.mock.calls.map((call) => call[0])).toEqual([
+      "compileHourly:ip-203.0.113.7",
+      "compile:ip-203.0.113.7",
+    ]);
   });
 });

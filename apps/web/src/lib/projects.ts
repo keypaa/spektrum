@@ -8,6 +8,7 @@ import {
   type LinkClaims,
   type Principal,
 } from "./access";
+import { flushProject } from "./yjs-store";
 
 export interface ProjectRow {
   id: string;
@@ -242,6 +243,10 @@ export async function duplicateProject(
     .where(and(eq(projects.id, id), eq(projects.ownerId, ownerId)))
     .limit(1);
   if (!source) throw new Error("project not found");
+
+  // Project any live room text before copying: a socket's update can be
+  // durable in yjs_updates while documents.content still holds older text.
+  await flushProject(id);
 
   const sourceDocs = await db
     .select({

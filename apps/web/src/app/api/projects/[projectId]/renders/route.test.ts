@@ -82,6 +82,7 @@ vi.mock("@/lib/render-commit", async (io) => {
 // its route change needs no test edit.
 vi.mock("@/lib/yjs-store", () => ({ flushProject: vi.fn(async () => "revision") }));
 
+import { flushProject } from "@/lib/yjs-store";
 import { POST } from "./route";
 
 const validBody: CommitRenderBody = {
@@ -164,6 +165,7 @@ describe("POST /api/projects/:projectId/renders", () => {
     expect(state.requireUserCalls).toBeGreaterThan(0);
     expect(state.resolvePrincipalCalls).toBeGreaterThan(0);
     expect(state.needed).toEqual(["editor"]);
+    expect(flushProject).toHaveBeenCalledWith(PROJECT_ID);
     expect(state.calls).toEqual([
       {
         fn: "commitRenderForPrincipal",

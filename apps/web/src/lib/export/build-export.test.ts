@@ -2,9 +2,15 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
-import { documents, projects, users } from "@spektrum/db/schema";
+import { documents, projects, projectMembers, users } from "@spektrum/db/schema";
+import * as Y from "yjs";
+import { ROOM_TEXT_KEY } from "../collab-room";
+import { appendUpdate, flushProject, loadRoom } from "../yjs-store";
+import type { Principal } from "../access";
 import {
+  buildAllExport,
   buildProjectExport,
+  buildProjectExportForPrincipal,
   ExportTooLargeError,
   uniqueSegments,
 } from "./build-export";
@@ -41,11 +47,76 @@ describe("buildProjectExport", () => {
       projectId,
       path: "huge.tex",
       kind: "tex",
-      content: "x".repeat(2048),
+      // Incompressible so readZip's ratio guard (used by other tests in this
+      // file) does not reject an archive that merely contains this document.
+      content: Array.from({ length: 2048 }, () => crypto.randomUUID()[0]).join(""),
     });
     await expect(
       buildProjectExport(userId, projectId, { maxBytes: 1024 }),
     ).rejects.toBeInstanceOf(ExportTooLargeError);
+  });
+});
+
+describe("export after a remote edit", () => {
+  it("contains the merged Yjs text once the barrier has run", async () => {
+    const marker = crypto.randomUUID().slice(0, 8);
+    const [doc] = await db
+      .insert(documents)
+      .values({
+        projectId,
+        path: `barrier-${marker}.tex`,
+        kind: "tex",
+        content: "stale text",
+      })
+      .returning({ id: documents.id });
+    await loadRoom(projectId, doc!.id);
+    // A remote socket has persisted its update; its compaction batch has not
+    // run, so only yjs_updates holds the new text right now.
+    const remote = new Y.Doc();
+    remote.getText(ROOM_TEXT_KEY).insert(0, `merged ${marker}`);
+    await appendUpdate(projectId, doc!.id, Y.encodeStateAsUpdate(remote));
+
+    await flushProject(projectId);
+    const out = (await buildProjectExport(userId, projectId))!;
+    const entry = readZip(out.bytes).find((e) => e.path.endsWith(`barrier-${marker}.tex`));
+    expect(new TextDecoder().decode(entry!.data)).toContain(`merged ${marker}`);
+  });
+});
+
+describe("member-project export", () => {
+  it("buildProjectExportForPrincipal and buildAllExport include a shared project", async () => {
+    const [owner] = await db
+      .insert(users)
+      .values({ id: `exp-owner-${run}`, email: `exp-owner-${run}@test.local`, name: "EO" })
+      .returning({ id: users.id });
+    const [shared] = await db
+      .insert(projects)
+      .values({ ownerId: owner!.id, name: `Shared ${run}` })
+      .returning({ id: projects.id });
+    await db.insert(projectMembers).values({
+      projectId: shared!.id,
+      userId,
+      role: "viewer",
+    });
+    await db.insert(documents).values({
+      projectId: shared!.id,
+      path: `shared-${run}.tex`,
+      kind: "tex",
+      content: "from a member project",
+    });
+    const principal: Principal = { kind: "user", id: userId, role: "member" };
+
+    const one = await buildProjectExportForPrincipal(principal, shared!.id);
+    expect(one).not.toBeNull();
+    expect(readZip(one!.bytes).map((e) => e.path)).toContain(
+      `Shared ${run}/shared-${run}.tex`,
+    );
+
+    const all = await buildAllExport(principal);
+    expect(readZip(all.bytes).map((e) => e.path)).toContain(
+      `Shared ${run}/shared-${run}.tex`,
+    );
+    await db.delete(users).where(eq(users.id, owner!.id));
   });
 });
 

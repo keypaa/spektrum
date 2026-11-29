@@ -6,7 +6,7 @@ import { errorResponse } from "@/auth/route-errors";
 import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { DocumentPathError } from "@/lib/documents";
-import { enqueueProjectCompileForProject } from "@/lib/compile-request";
+import { enqueueProjectCompileForPrincipal } from "@/lib/compile-request";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const bodySchema = z.object({
@@ -25,13 +25,18 @@ export async function POST(
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
     const principal = await resolvePrincipal(await headers());
-    await requireProjectAccess(principal, projectId, "viewer");
+    const access = await requireProjectAccess(principal, projectId, "viewer");
     const body = bodySchema.parse(await req.json());
-    const result = await enqueueProjectCompileForProject(
-      principal!.id,
-      projectId,
+    // Guests and members compile through the verified ProjectAccess; a guest
+    // without a stable id is budgeted by the client hop behind the proxy.
+    const ipHop =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip")?.trim() ||
+      undefined;
+    const result = await enqueueProjectCompileForPrincipal(
+      access,
       body.mainFile,
-      { force: body.force },
+      { force: body.force, ipHop },
     );
 
     if (result.kind === "not_found") {

@@ -166,4 +166,27 @@ describe("Yjs room persistence", () => {
       revisionHash(rows.map((r) => ({ path: r.path, content: r.content, blobKey: r.blobKey }))),
     );
   });
+
+  it("flushProject projects an uncompacted socket update into documents.content", async () => {
+    const doc = await insertDocument("base", null, "barrier.tex");
+    const room = await loadRoom(projectId, doc.id);
+    // The socket has persisted the update but its compaction batch has not
+    // run: only yjs_updates holds the new text when the barrier starts. Seed
+    // the remote doc from the room so the append position is deterministic.
+    const remote = new Y.Doc();
+    Y.applyUpdate(remote, Y.encodeStateAsUpdate(room));
+    const remoteText = remote.getText(ROOM_TEXT_KEY);
+    remoteText.insert(remoteText.length, " + remote");
+    await appendUpdate(projectId, doc.id, Y.encodeStateAsUpdate(remote));
+    expect((await updateRows(doc.id)).length).toBe(1);
+
+    await flushProject(projectId);
+
+    const [row] = await db
+      .select({ content: documents.content })
+      .from(documents)
+      .where(eq(documents.id, doc.id));
+    expect(row!.content).toBe("base + remote");
+    expect((await updateRows(doc.id)).length).toBe(0);
+  });
 });

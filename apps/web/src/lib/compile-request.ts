@@ -10,6 +10,7 @@ import {
   listRevisionDocuments,
 } from "./documents";
 import { getProject } from "./projects";
+import type { ProjectAccess } from "./access";
 
 export type CompileRequestResult =
   | { kind: "enqueued"; revision: string }
@@ -47,6 +48,36 @@ export async function enqueueProjectCompileForProject(
   mainFile: string,
   options: { force?: boolean } = {},
 ): Promise<CompileRequestResult> {
+  return enqueueForProject(projectId, mainFile, principalId, options);
+}
+
+/**
+ * The route-facing variant for members and link guests. `access` is the
+ * already-verified ProjectAccess, so there is no owner-scoped getProject call.
+ * Guests are budgeted under their own id (or the forwarded IP hop when an
+ * anonymous guest has no stable id) — never under the project owner.
+ */
+export async function enqueueProjectCompileForPrincipal(
+  access: ProjectAccess,
+  mainFile: string,
+  options: { force?: boolean; ipHop?: string | undefined } = {},
+): Promise<CompileRequestResult> {
+  const principal = access.principal;
+  const identity =
+    principal.kind === "guest"
+      ? principal.id
+        ? `guest-${principal.id}`
+        : `ip-${options.ipHop ?? "unknown"}`
+      : principal.id;
+  return enqueueForProject(access.project.id, mainFile, identity, options);
+}
+
+async function enqueueForProject(
+  projectId: string,
+  mainFile: string,
+  identity: string,
+  options: { force?: boolean } = {},
+): Promise<CompileRequestResult> {
   const main = await getDocumentByPathForProject(projectId, mainFile);
   if (!main) return { kind: "not_found" };
 
@@ -64,11 +95,11 @@ export async function enqueueProjectCompileForProject(
     );
   if (cached && !options.force) return { kind: "cached", revision };
 
-  const hourly = await consume(`compileHourly:${principalId}`, BUDGETS.compileHourly);
+  const hourly = await consume(`compileHourly:${identity}`, BUDGETS.compileHourly);
   if (!hourly.allowed) {
     return { kind: "rate_limited", retryAfterMs: hourly.retryAfterMs };
   }
-  const limit = await consume(`compile:${principalId}`, BUDGETS.compile);
+  const limit = await consume(`compile:${identity}`, BUDGETS.compile);
   if (!limit.allowed) {
     return { kind: "rate_limited", retryAfterMs: limit.retryAfterMs };
   }

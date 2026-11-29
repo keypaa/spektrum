@@ -51,15 +51,26 @@ vi.mock("@/lib/compile-request", () => {
     state.calls.push({ fn: "enqueueProjectCompileForProject", userId, projectId, mainFile, options });
     return { kind: "enqueued" as const, revision: "a".repeat(64) };
   });
+  const forPrincipal = vi.fn(async (access: { project: { id: string } }, mainFile: string, options: { force?: boolean; ipHop?: string }) => {
+    state.calls.push({
+      fn: "enqueueProjectCompileForPrincipal",
+      userId: access.project.id,
+      projectId: access.project.id,
+      mainFile,
+      options,
+    });
+    return { kind: "enqueued" as const, revision: "a".repeat(64) };
+  });
   return {
     enqueueProjectCompile: (user: { id: string }, projectId: string, mainFile: string, options: { force?: boolean }) =>
       enqueue(user.id, projectId, mainFile, options),
     enqueueProjectCompileForProject: enqueue,
+    enqueueProjectCompileForPrincipal: forPrincipal,
   };
 });
 
 import { POST } from "./route";
-import { enqueueProjectCompileForProject } from "@/lib/compile-request";
+import { enqueueProjectCompileForPrincipal } from "@/lib/compile-request";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -90,7 +101,25 @@ describe("POST /api/projects/:id/compile", () => {
     const res = await POST(req(url, "POST", { mainFile: "main.tex" }), ctxProject());
     expect(res.status).toBe(202);
     expect(state.needed).toEqual(["viewer"]);
-    expect(enqueueProjectCompileForProject).toHaveBeenCalled();
+    expect(enqueueProjectCompileForPrincipal).toHaveBeenCalled();
+    expect(state.calls[0]).toMatchObject({
+      fn: "enqueueProjectCompileForPrincipal",
+      mainFile: "main.tex",
+    });
+  });
+
+  it("passes the forwarded hop into the compile budget identity", async () => {
+    const forwarded = new Request(url, {
+      method: "POST",
+      headers: {
+        origin: "http://localhost:3000",
+        "content-type": "application/json",
+        "x-forwarded-for": "203.0.113.7, 10.0.0.1",
+      },
+      body: JSON.stringify({ mainFile: "main.tex" }),
+    }) as never;
+    expect((await POST(forwarded, ctxProject())).status).toBe(202);
+    expect(state.calls[0]).toMatchObject({ options: { ipHop: "203.0.113.7" } });
   });
 
   it("401 without a principal and 403 when denied", async () => {
@@ -99,6 +128,6 @@ describe("POST /api/projects/:id/compile", () => {
     state.principal = guest();
     state.role = "none";
     expect((await POST(req(url, "POST", { mainFile: "main.tex" }), ctxProject())).status).toBe(403);
-    expect(enqueueProjectCompileForProject).not.toHaveBeenCalled();
+    expect(enqueueProjectCompileForPrincipal).not.toHaveBeenCalled();
   });
 });

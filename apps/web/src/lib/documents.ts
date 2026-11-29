@@ -11,7 +11,7 @@
 
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@spektrum/db";
-import { documents, projects } from "@spektrum/db/schema";
+import { documents, projects, yjsSnapshots } from "@spektrum/db/schema";
 import { revisionHash } from "@spektrum/shared/revision";
 import {
   DocumentPathError,
@@ -80,6 +80,19 @@ export class StaleDocumentError extends Error {
     super("the document changed since this buffer was loaded");
     this.name = "StaleDocumentError";
     this.current = current;
+  }
+}
+
+/**
+ * A legacy save reached a document that is backed by a Yjs room. The room is
+ * now authoritative for that text: accepting the save would clobber edits the
+ * barrier has not projected yet. Callers map this to 409 and tell the client to
+ * reload from the room.
+ */
+export class YjsRoomError extends Error {
+  constructor() {
+    super("yjs_room");
+    this.name = "YjsRoomError";
   }
 }
 
@@ -380,6 +393,47 @@ export async function saveDocument(
   content: string,
   baseUpdatedAt: string,
 ): Promise<{ documentId: string; updatedAt: string; revisionHash: string }> {
+  return saveDocumentImpl(
+    ownerId,
+    projectId,
+    documentId,
+    content,
+    baseUpdatedAt,
+    false,
+  );
+}
+
+/**
+ * Legacy editor save. In addition to the optimistic baseline, the UPDATE
+ * refuses to touch a document that has a Yjs room marker. The marker is checked
+ * inside the same statement as the write: a separate check-then-write would let
+ * a room be created between the check and the update, clobbering its text.
+ */
+export async function saveDocumentLegacy(
+  ownerId: string,
+  projectId: string,
+  documentId: string,
+  content: string,
+  baseUpdatedAt: string,
+): Promise<{ documentId: string; updatedAt: string; revisionHash: string }> {
+  return saveDocumentImpl(
+    ownerId,
+    projectId,
+    documentId,
+    content,
+    baseUpdatedAt,
+    true,
+  );
+}
+
+async function saveDocumentImpl(
+  ownerId: string,
+  projectId: string,
+  documentId: string,
+  content: string,
+  baseUpdatedAt: string,
+  rejectYjsRoom: boolean,
+): Promise<{ documentId: string; updatedAt: string; revisionHash: string }> {
   const base = new Date(baseUpdatedAt);
   if (Number.isNaN(base.getTime())) {
     throw new Error("invalid baseUpdatedAt");
@@ -402,11 +456,34 @@ export async function saveDocument(
             and ${projects.deletedAt} is null
         )`,
         sql`date_trunc('milliseconds', ${documents.updatedAt}) = ${base.toISOString()}::timestamptz`,
+        rejectYjsRoom
+          ? sql`not exists (
+              select 1 from ${yjsSnapshots}
+              where ${yjsSnapshots.projectId} = ${documents.projectId}
+                and ${yjsSnapshots.documentId} = ${documents.id}
+            )`
+          : undefined,
       ),
     )
     .returning({ updatedAt: documents.updatedAt });
 
   if (!updated[0]) {
+    if (rejectYjsRoom) {
+      // Only a room marker can explain a zero-row update for a document that
+      // is otherwise ours and at the right baseline. Report that distinctly
+      // from a stale save so the route can tell the client to re-sync.
+      const [marker] = await db
+        .select({ documentId: yjsSnapshots.documentId })
+        .from(yjsSnapshots)
+        .where(
+          and(
+            eq(yjsSnapshots.projectId, projectId),
+            eq(yjsSnapshots.documentId, documentId),
+          ),
+        )
+        .limit(1);
+      if (marker) throw new YjsRoomError();
+    }
     // Either the baseline is stale or the document is not ours. Re-read under
     // the ownership filter to tell them apart and to hand back the current row.
     const current = await getDocumentById(ownerId, projectId, documentId);
@@ -421,6 +498,28 @@ export async function saveDocument(
     updatedAt: updated[0].updatedAt.toISOString(),
     revisionHash: hash,
   };
+}
+
+/**
+ * Authoritative projection of a Yjs room's merged text into the column that
+ * compile/export/duplicate read. There is deliberately no optimistic baseline:
+ * the room state is the source of truth, so the projection always wins.
+ */
+export async function projectDocumentContent(
+  projectId: string,
+  documentId: string,
+  content: string,
+): Promise<void> {
+  const updated = await db
+    .update(documents)
+    .set({ content, updatedAt: new Date() })
+    .where(and(eq(documents.id, documentId), eq(documents.projectId, projectId)))
+    .returning({ id: documents.id });
+  if (!updated[0]) return;
+  await db
+    .update(projects)
+    .set({ updatedAt: new Date() })
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)));
 }
 
 export async function renameDocument(

@@ -15,6 +15,7 @@ import {
   CommitRenderError,
   type CommitRenderBody,
 } from "@/lib/render-commit";
+import { flushProject } from "@/lib/yjs-store";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -61,6 +62,10 @@ export async function POST(
     }
     const access = await requireProjectAccess(principal, projectId, "editor");
     const body: CommitRenderBody = commitRenderBodySchema.parse(await req.json());
+    // Belt-and-braces barrier: runLocalCompile already flushes before the
+    // compile, but a commit must never persist a render against stale text if
+    // a client skipped that step.
+    await flushProject(projectId);
     return NextResponse.json(await commitRenderForPrincipal(access, projectId, body));
   } catch (error) {
     if (error instanceof CommitRenderError) {

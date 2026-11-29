@@ -19,7 +19,8 @@ import {
   deleteDocument,
   getDocumentByIdForProject,
   listRevisionDocuments,
-  saveDocument,
+  saveDocumentLegacy,
+  YjsRoomError,
 } from "@/lib/documents";
 
 // PATCH  /api/projects/:projectId/documents/:documentId
@@ -49,7 +50,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     const principal = await resolvePrincipal(await headers());
     const access = await requireProjectAccess(principal, projectId, "editor");
     const body = saveSchema.parse(await req.json());
-    const result = await saveDocument(
+    const result = await saveDocumentLegacy(
       access.project.ownerId,
       projectId,
       documentId,
@@ -59,6 +60,14 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     return NextResponse.json(result);
   } catch (e) {
     const { projectId, documentId } = await ctx.params;
+    if (e instanceof YjsRoomError) {
+      // A room owns this text now; the legacy buffer must reload through the
+      // collaboration path instead of overwriting an unprojected edit.
+      return NextResponse.json(
+        { error: "conflict", message: "document is backed by a live room" },
+        { status: 409 },
+      );
+    }
     if (e instanceof StaleDocumentError) {
       // §11.0: the losing tab is told over SSE; it reloads and keeps its cursor.
       const revision = revisionHash(await listRevisionDocuments(projectId));
