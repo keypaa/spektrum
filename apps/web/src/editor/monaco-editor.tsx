@@ -48,6 +48,9 @@ export interface MonacoEditorProps {
   onCursorChange?(line: number): void;
   /** Selection changed; null means the user clicked without selecting. */
   onSelectionChange?(range: { startLine: number; endLine: number } | null): void;
+  /** DOM node of the inline-menu content widget; null when the caret collapses.
+   *  The shell portals its React overlay into this node. */
+  onInlineMenuAnchor?(node: HTMLElement | null): void;
   onReady?(): void;
   /** Right-click inside the editor (viewport coordinates). */
   onContextMenu?(point: { x: number; y: number }): void;
@@ -71,6 +74,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       onChange,
       onCursorChange,
       onSelectionChange,
+      onInlineMenuAnchor,
       onReady,
       onContextMenu,
     },
@@ -86,6 +90,14 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
     onCursorChangeRef.current = onCursorChange;
     const onSelectionChangeRef = useRef(onSelectionChange);
     onSelectionChangeRef.current = onSelectionChange;
+    const onInlineMenuAnchorRef = useRef(onInlineMenuAnchor);
+    onInlineMenuAnchorRef.current = onInlineMenuAnchor;
+    // The content widget is registered once per editor mount and only its
+    // anchor position changes, so Yjs rebinds and model swaps cannot orphan it.
+    const inlinePositionRef = useRef<{ lineNumber: number; column: number } | null>(
+      null,
+    );
+    const inlineWidgetRef = useRef<editor.IContentWidget | null>(null);
   // Suppress the change event for programmatic value replacement (loading a
   // document, conflict recovery) — those must not schedule a save of content
   // the server already has.
@@ -134,26 +146,58 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
         const current = editor.getModel();
         if (current) onChangeRef.current(current.getValue());
       });
+      const inlineAnchorNode = document.createElement("div");
+      inlineAnchorNode.setAttribute("data-testid", "inline-ai-anchor");
+      inlineAnchorNode.style.display = "none";
+      const inlineWidget: editor.IContentWidget = {
+        getId: () => "spektrum.inlineAiMenu",
+        getDomNode: () => inlineAnchorNode,
+        getPosition: () => {
+          const position = inlinePositionRef.current;
+          return position
+            ? {
+                position,
+                preference: [monaco.editor.ContentWidgetPositionPreference.BELOW],
+              }
+            : null;
+        },
+      };
+      editor.addContentWidget(inlineWidget);
+      inlineWidgetRef.current = inlineWidget;
+
       editor.onDidChangeCursorPosition((event) => {
         onCursorChangeRef.current?.(event.position.lineNumber);
       });
       editor.onDidChangeCursorSelection((event) => {
         const selection = event.selection;
         if (selection.isEmpty()) {
+          inlinePositionRef.current = null;
+          inlineAnchorNode.style.display = "none";
           onSelectionChangeRef.current?.(null);
+          onInlineMenuAnchorRef.current?.(null);
           return;
         }
         const start = selection.getStartPosition();
         const end = selection.getEndPosition();
+        inlinePositionRef.current = {
+          lineNumber: start.lineNumber,
+          column: start.column,
+        };
+        inlineAnchorNode.style.display = "";
+        editor.layoutContentWidget(inlineWidget);
         onSelectionChangeRef.current?.({
           startLine: start.lineNumber,
           endLine: end.lineNumber,
         });
+        onInlineMenuAnchorRef.current?.(inlineAnchorNode);
       });
       onReady?.();
 
       return () => {
         el.removeEventListener("contextmenu", onContextMenuEvent);
+        onInlineMenuAnchorRef.current?.(null);
+        editor.removeContentWidget(inlineWidget);
+        inlineWidgetRef.current = null;
         setMonacoBindingTarget(null);
         editor.dispose();
         for (const m of modelsRef.current.values()) m.dispose();
@@ -187,6 +231,9 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       setMonacoBindingTarget({ editor, model });
       const saved = viewStatesRef.current.get(path);
       if (saved) editor.restoreViewState(saved);
+      // The widget survives the model swap; its anchor must be laid out again
+      // against the new model or it can linger at the previous file's cursor.
+      if (inlineWidgetRef.current) editor.layoutContentWidget(inlineWidgetRef.current);
       editor.focus();
     }, [path]);
 

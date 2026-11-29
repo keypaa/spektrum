@@ -9,6 +9,7 @@
 
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import type {
@@ -45,8 +46,22 @@ import { DeleteFileDialog } from "./dialogs/delete-file-dialog";
 import { PdfPane } from "./pdf-pane";
 import { Composer } from "./composer/composer";
 import { useChat } from "./composer/use-chat";
-import { acceptDiff, type DiffPart } from "./composer/diff-accept";
+import {
+  acceptDiff,
+  type DiffAcceptContext,
+  type DiffPart,
+} from "./composer/diff-accept";
 import { DiffWidget } from "./composer/diff-widget";
+import { structuredPatch } from "@spektrum/shared/ai/diff";
+import {
+  CTRL_K_PROMPT,
+  EDIT_SELECTION_PROMPT,
+  InlineAiMenu,
+  PROOFREAD_PROMPT,
+} from "@/editor/inline-ai-menu";
+import { MoveToFileDialog } from "./dialogs/move-to-file-dialog";
+import { DUPLICATE_PATH_MESSAGE } from "@/lib/document-client";
+import type { CommentRow } from "@/lib/comments";
 import {
   FIX_PROMPT,
   REVIEW_PROMPT,
@@ -237,6 +252,15 @@ export function EditorClient({
     path: string;
     startLine: number;
     endLine: number;
+  } | null>(null);
+  // The Monaco content widget hands us its DOM node; the React menu is
+  // portalled into it so the overlay follows the cursor across Yjs rebinds.
+  const [inlineAnchorNode, setInlineAnchorNode] = useState<HTMLElement | null>(null);
+  const [moveToOpen, setMoveToOpen] = useState(false);
+  const [comments, setComments] = useState<CommentRow[]>([]);
+  const [composerPreset, setComposerPreset] = useState<{
+    text: string;
+    token: number;
   } | null>(null);
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<MonacoEditorHandle>(null);
@@ -806,6 +830,23 @@ export function EditorClient({
     };
   }, [panel, project.id, revision]);
 
+  const refreshComments = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${project.id}/comments`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as { comments?: CommentRow[] };
+      setComments(Array.isArray(body.comments) ? body.comments : []);
+    } catch {
+      // Keep the last known comments; the next panel open retries.
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    if (panel === "Comments") void refreshComments();
+  }, [panel, refreshComments]);
+
   // Cmd/Ctrl+F opens the PDF search pill (only when a PDF is showing).
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -874,6 +915,23 @@ export function EditorClient({
       })
       .catch(() => undefined);
   }, [renderStatus, activeDoc?.id, activePath, project.id, collabMode]);
+
+  // Ctrl+K presets the existing composer thread — never a new chat. The
+  // conversation and any in-flight stream are left exactly as they are.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (!view.assistant) setView((current) => ({ ...current, assistant: true }));
+        setComposerPreset((current) => ({
+          text: CTRL_K_PROMPT,
+          token: (current?.token ?? 0) + 1,
+        }));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [view.assistant]);
 
   // Cmd/Ctrl+S forces a save.
   useEffect(() => {
@@ -1000,9 +1058,10 @@ export function EditorClient({
     };
   }, [reviewingPart, activePath, buffer]);
 
-  const acceptPart = async (
+  const diffContext = (
     part: DiffPart,
-  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    onCreated?: (doc: { id: string; path: string }) => void,
+  ): DiffAcceptContext => {
     // AI hunks on the active room document go into Y.Text; a legacy PATCH
     // there would 409 against the room marker (and could clobber merged text).
     // Creates are a fresh document with no room yet, so they still use the API.
@@ -1010,21 +1069,20 @@ export function EditorClient({
       collabMode === "collab" &&
       part.proposal.kind === "replace" &&
       part.proposal.path === activePathRef.current;
-    if (
-      collabMode === "collab" &&
-      part.proposal.kind === "replace" &&
-      !collabHunks
-    ) {
-      // Only the active document has a mounted Y.Text. A second hook instance
-      // would fight the binding, and a legacy PATCH would 409 against the room
-      // marker — so ask the user to open the file instead of silently losing
-      // the proposal.
-      return {
-        ok: false,
-        error: "Open the file first before accepting changes in a shared project.",
-      };
-    }
-    return acceptDiff(part, {
+    let createdInContextId: string | null = null;
+    // acceptDiff reuses an existing row for a create proposal instead of
+    // calling ctx.create. Guard both entry points so a concurrent file can
+    // never be overwritten, while still allowing the row we just created.
+    const assertCreateTargetFree = (): void => {
+      if (part.proposal.kind !== "create") return;
+      const existing = docsRef.current.find(
+        (doc) => doc.path === part.proposal.path,
+      );
+      if (existing && existing.id !== createdInContextId) {
+        throw new Error(DUPLICATE_PATH_MESSAGE);
+      }
+    };
+    return {
       projectId: project.id,
       activePath: activePathRef.current,
       findDoc: (path) => docsRef.current.find((doc) => doc.path === path),
@@ -1043,13 +1101,23 @@ export function EditorClient({
         ? // The Y.Text write above is the persistence; the server projects it
           // into documents.content before the next compile/export.
           async () => ({ updatedAt: baselineRef.current })
-        : (documentId, content, baseUpdatedAt) =>
-            saveDocumentRequest(project.id, documentId, content, baseUpdatedAt),
+        : async (documentId, content, baseUpdatedAt) => {
+            assertCreateTargetFree();
+            return saveDocumentRequest(
+              project.id,
+              documentId,
+              content,
+              baseUpdatedAt,
+            );
+          },
       create: async (path) => {
+        assertCreateTargetFree();
         const doc = await createDocumentRequest(project.id, path);
+        createdInContextId = doc.id;
         setDocs((prev) =>
           [...prev.filter((d) => d.path !== doc.path), doc].sort(byPath),
         );
+        onCreated?.(doc);
         // Leave the buffer alone: the new file is opened explicitly (the row
         // click), which loads it from the server with the saved content.
         return { id: doc.id, updatedAt: doc.updatedAt };
@@ -1080,7 +1148,36 @@ export function EditorClient({
         }
         if (preferences.realtimeCompilation) void compile();
       },
-    });
+    };
+  };
+
+  const acceptPart = async (
+    part: DiffPart,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (
+      collabMode === "collab" &&
+      part.proposal.kind === "replace" &&
+      part.proposal.path !== activePathRef.current
+    ) {
+      // Only the active document has a mounted Y.Text. A second hook instance
+      // would fight the binding, and a legacy PATCH would 409 against the room
+      // marker — so ask the user to open the file instead of silently losing
+      // the proposal.
+      return {
+        ok: false,
+        error: "Open the file first before accepting changes in a shared project.",
+      };
+    }
+    try {
+      return await acceptDiff(part, diffContext(part));
+    } catch (error) {
+      // A duplicate-create guard (or a failed PATCH) is a user-facing result,
+      // not an unhandled rejection in the diff widget.
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   };
 
   const patchDecision = async (
@@ -1110,6 +1207,143 @@ export function EditorClient({
     }
     setReviewingId(null);
   };
+  // --- Inline AI menu actions (design §Goals) -----------------------------
+  const closeInlineMenu = () => setInlineAnchorNode(null);
+
+  // A selection reported just before a model swap still carries the old path.
+  // Never apply an inline action to a file the editor no longer shows.
+  const activeSelection = () =>
+    selection && selection.path === activePathRef.current ? selection : null;
+
+  const selectedText = (range: { startLine: number; endLine: number }): string => {
+    const lines = (editorRef.current?.getValue() ?? bufferRef.current).split("\n");
+    return lines.slice(range.startLine - 1, range.endLine).join("\n");
+  };
+
+  const sendInline = (prompt: string, displayText: string): void => {
+    const target = activeSelection();
+    if (!target) {
+      closeInlineMenu();
+      return;
+    }
+    closeInlineMenu();
+    chat.send(prompt, "Medium", [target.path], displayText, target);
+  };
+
+  const addComment = async (): Promise<void> => {
+    const target = activeSelection();
+    if (!target) {
+      closeInlineMenu();
+      return;
+    }
+    const quote = selectedText(target);
+    // A comment is anchored to text, not merely to a cursor position.
+    if (!quote.trim()) return;
+    closeInlineMenu();
+    try {
+      const res = await fetch(`/api/projects/${project.id}/comments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...target, quote, body: "Please review this selection." }),
+      });
+      if (!res.ok) return;
+      setPanel("Comments");
+      void refreshComments();
+    } catch {
+      // The comment stays unsent; the next action can retry.
+    }
+  };
+
+  const moveSelectionToFile = async (target: string): Promise<void> => {
+    const selectedRange = activeSelection();
+    if (!selectedRange) {
+      closeInlineMenu();
+      return;
+    }
+    // Re-check against the live document list: a stale dialog list must never
+    // let a move overwrite an existing path (review focus).
+    if (docsRef.current.some((doc) => doc.path === target)) {
+      throw new Error(DUPLICATE_PATH_MESSAGE);
+    }
+    const source = selectedRange.path;
+    const current = editorRef.current?.getValue() ?? bufferRef.current;
+    const lines = current.split("\n");
+    const selected = lines
+      .slice(selectedRange.startLine - 1, selectedRange.endLine)
+      .join("\n");
+    const remainder = [
+      ...lines.slice(0, selectedRange.startLine - 1),
+      ...lines.slice(selectedRange.endLine),
+    ].join("\n");
+    const hash = await sha256Hex(current);
+    const part = (
+      path: string,
+      kind: "create" | "replace",
+      hunks: DiffPart["proposal"]["hunks"],
+      proposedContent: string,
+    ): DiffPart => ({
+      type: "diff",
+      id: crypto.randomUUID(),
+      messageId: crypto.randomUUID(),
+      proposal: { path, kind, hunks, originalHash: hash, proposedContent, reason: "Move to file" },
+      status: "pending",
+    });
+
+    // Both halves go through the same acceptDiff path as an AI proposal, so
+    // rooms, baselines and saves behave identically. If the source half fails,
+    // compensate by deleting the destination we created: leaving it behind
+    // would duplicate the text and block a retry with the same path.
+    let createdDocId: string | null = null;
+    const rollback = async () => {
+      if (!createdDocId) return;
+      const id = createdDocId;
+      createdDocId = null;
+      try {
+        await deleteDocumentRequest(project.id, id);
+        setDocs((prev) => prev.filter((doc) => doc.id !== id));
+      } catch {
+        // Best effort: the original error is the one worth surfacing.
+      }
+    };
+    const createPart = part(target, "create", [], selected);
+    let created: { ok: true } | { ok: false; error: string };
+    try {
+      created = await acceptDiff(
+        createPart,
+        diffContext(createPart, (doc) => {
+          createdDocId = doc.id;
+        }),
+      );
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    if (!created.ok) {
+      await rollback();
+      throw new Error(created.error);
+    }
+    const sourcePart = part(
+      source,
+      "replace",
+      structuredPatch(source, source, current, remainder, source, source).hunks,
+      remainder,
+    );
+    let removed: { ok: true } | { ok: false; error: string };
+    try {
+      removed = await acceptDiff(sourcePart, diffContext(sourcePart));
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    if (!removed.ok) {
+      await rollback();
+      throw new Error(removed.error);
+    }
+    closeInlineMenu();
+    setPanel(null);
+    void afterMutation();
+  };
+
   const onPdfDoubleClick = useCallback(
     (page: number, _x: number, y: number) => {
       const anchors =
@@ -1284,6 +1518,7 @@ export function EditorClient({
               editorRef.current?.revealRange(range.startLine, range.endLine)
             }
             beforeSend={() => flushLegacy()}
+            presetPrompt={composerPreset}
           />
       </div>
     </div>
@@ -1480,8 +1715,24 @@ export function EditorClient({
                 }
               }}
               onContextMenu={(point) => setContextMenu(point)}
+              onInlineMenuAnchor={setInlineAnchorNode}
             />
           ) : null}
+          {inlineAnchorNode && selection && aiEnabled && !preview
+            ? createPortal(
+                <InlineAiMenu
+                  selection={selection}
+                  onProofread={() => sendInline(PROOFREAD_PROMPT, "Proofread selection")}
+                  onComment={() => void addComment()}
+                  onMoveTo={() => {
+                    closeInlineMenu();
+                    setMoveToOpen(true);
+                  }}
+                  onEdit={() => sendInline(EDIT_SELECTION_PROMPT, "Edit selection")}
+                />,
+                inlineAnchorNode,
+              )
+            : null}
           {reviewingPart ? (
             <DiffWidget
               part={reviewingPart}
@@ -1578,7 +1829,7 @@ export function EditorClient({
               ) : panel === "Versions" ? (
                 <Versions rows={snapshotRows} onRestore={restoreBatch} />
               ) : panel === "Comments" ? (
-                <Comments />
+                <Comments comments={comments} />
               ) : (
                 <div className="p-4 text-sm text-fg-tertiary" />
               )}
@@ -1720,6 +1971,12 @@ export function EditorClient({
         existingPaths={paths}
         onSubmit={createFile}
         onOpenChange={setNewFileOpen}
+      />
+      <MoveToFileDialog
+        open={moveToOpen}
+        existingPaths={paths}
+        onSubmit={moveSelectionToFile}
+        onOpenChange={setMoveToOpen}
       />
       <RenameFileDialog
         document={renameTarget}
