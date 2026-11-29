@@ -27,6 +27,29 @@ const state = vi.hoisted(() => ({
   pdfViewerProps: null as Record<string, unknown> | null,
 }));
 
+// The realtime hook is mocked at the module boundary: the shell only decides
+// which persistence path to use and how to route hunk acceptance.
+const collab = vi.hoisted(() => ({
+  options: null as Record<string, unknown> | null,
+  awareness: null as unknown,
+  status: "connected",
+  participants: [] as Array<{ name: string; colour: string }>,
+  getText: vi.fn(() => ""),
+  loadText: vi.fn(),
+  writeText: vi.fn(),
+  applyHunks: vi.fn(),
+}));
+
+const chat = vi.hoisted(() => ({
+  parts: [] as unknown[],
+  setDiffStatus: vi.fn(),
+  send: vi.fn(),
+  reset: vi.fn(),
+  loadThread: vi.fn(async () => undefined),
+  stop: vi.fn(),
+  rerun: vi.fn(),
+}));
+
 // The editor now drives local compilation through a hook; keep its state
 // controllable so the tests can push queued/result events into the shell.
 const compile = vi.hoisted(() => ({
@@ -48,7 +71,12 @@ vi.mock("next/dynamic", () => ({
       state.selectionHandler = props.onSelectionChange as (range: unknown) => void;
       state.changeHandler = props.onChange as (value: string) => void;
       state.monacoProps = props;
-      useImperativeHandle(ref, () => ({ revealRange: state.revealRange }));
+      useImperativeHandle(ref, () => ({
+        revealRange: state.revealRange,
+        getValue: () => String(state.monacoProps?.value ?? ""),
+        loadValue: vi.fn(),
+        applyHunks: vi.fn(),
+      }));
       return <div data-testid="monaco-editor" />;
     }),
 }));
@@ -71,6 +99,46 @@ vi.mock("./use-autosave", () => ({
   },
 }));
 
+vi.mock("@/lib/use-collab-document", () => ({
+  useCollabDocument: (options: Record<string, unknown>) => {
+    collab.options = options;
+    return {
+      getText: collab.getText,
+      loadText: collab.loadText,
+      writeText: collab.writeText,
+      applyHunks: collab.applyHunks,
+      awareness: collab.awareness,
+      status: collab.status,
+    };
+  },
+  useAwarenessParticipants: () => collab.participants,
+}));
+
+vi.mock("./composer/use-chat", () => ({
+  useChat: () => ({
+    parts: chat.parts,
+    status: "idle",
+    threadId: "t1",
+    setDiffStatus: chat.setDiffStatus,
+    send: chat.send,
+    reset: chat.reset,
+    loadThread: chat.loadThread,
+    stop: chat.stop,
+    rerun: chat.rerun,
+  }),
+}));
+
+vi.mock("./composer/diff-widget", () => ({
+  DiffWidget: (props: {
+    part: { id: string };
+    onAccept: (part: unknown) => Promise<unknown>;
+  }) => (
+    <button type="button" onClick={() => void props.onAccept(props.part)}>
+      Accept diff
+    </button>
+  ),
+}));
+
 vi.mock("@/lib/render-client", () => ({
   useLocalCompile: () => {
     const [status, setStatus] = useState(compile.status);
@@ -86,17 +154,26 @@ import {
   getLocalPdfBytes,
 } from "@/lib/compile-client";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+let fetchStub: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   localStorage.clear();
+  collab.options = null;
+  collab.participants = [];
+  collab.applyHunks.mockClear();
+  collab.writeText.mockClear();
+  chat.parts = [];
+  chat.setDiffStatus.mockClear();
   // Tabs are written to the URL by the shell; jsdom keeps the URL between
   // tests, so a stale ?p= would open another tab on the next render.
   window.history.replaceState(null, "", "/");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("{}", { status: 200 })),
-  );
+  fetchStub = vi.fn(async () => new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchStub);
 });
 
 // Full records: EditorClient now receives blobKey/content so it can decide
@@ -540,18 +617,113 @@ describe("EditorClient collaboration path selection", () => {
     expect(state.monacoProps?.readOnly).toBe(true);
   });
 
-  // Staged gap (Task 7 → Task 9): the collab path has no Yjs hook yet, so no
-  // principal may edit — otherwise autosave is inert and their text is lost.
-  it("blocks edits and shows a notice in collab mode for every principal", async () => {
+  it("mounts the hook and leaves Monaco editable for an editor in collab mode", async () => {
     renderShell({ collabEnabled: true, role: "editor", readOnly: false });
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
     expect(collabMode()).toBe("collab");
+    expect(collab.options).toMatchObject({
+      projectId: "p1",
+      documentId: "d1",
+      enabled: true,
+      readOnly: false,
+    });
+    expect(state.monacoProps?.readOnly).toBe(false);
+    expect(screen.queryByTestId("collab-pending-notice")).toBeNull();
+    // The blanked autosave id is gone; the hook's `enabled` flag is the
+    // explicit hand-off that keeps legacy PATCHes off the room.
+    expect(state.autosaveOptions?.documentId).toBe("d1");
+    expect(state.autosaveOptions?.enabled).toBe(false);
+  });
+
+  it("keeps a viewer read-only even inside a live room", async () => {
+    renderShell({ collabEnabled: true, role: "viewer", readOnly: true });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(collab.options).toMatchObject({ enabled: true, readOnly: true });
     expect(state.monacoProps?.readOnly).toBe(true);
-    expect(screen.getByTestId("collab-pending-notice").textContent).toContain(
-      "Saving is unavailable until collaboration is wired",
+  });
+
+  it("remote Y.Text change updates Monaco without scheduling a legacy save", async () => {
+    collab.status = "connected";
+    renderShell({ collabEnabled: true });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    act(() => state.changeHandler!("a peer typed this"));
+    expect(state.schedule).not.toHaveBeenCalled();
+    expect(state.monacoProps?.value).toBe("a peer typed this");
+  });
+
+  it("remote Y.Text change schedules compile like a local edit", async () => {
+    renderShell({ collabEnabled: true, mainFilePath: "main.tex" });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    vi.useFakeTimers();
+    compile.start.mockClear();
+
+    act(() => state.changeHandler!("remote remote"));
+    expect(compile.start).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(compile.start).toHaveBeenCalledTimes(1);
+
+    act(() => state.changeHandler!("local local"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(compile.start).toHaveBeenCalledTimes(2);
+  });
+
+  it("collaborative AI hunk acceptance mutates Y.Text and never calls saveDocumentRequest", async () => {
+    const hunk = {
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: ["-old line", "+new line"],
+    };
+    chat.parts = [
+      {
+        type: "diff",
+        id: "part1",
+        messageId: "m1",
+        status: "pending",
+        proposal: {
+          path: "main.tex",
+          kind: "replace",
+          hunks: [hunk],
+          originalHash: "unused",
+          proposedContent: "new line\n",
+          reason: "test",
+        },
+      },
+    ];
+    const collabDoc = { ...DOC, content: "old line\n" };
+    renderShell({
+      collabEnabled: true,
+      documents: [collabDoc],
+      initialDocument: collabDoc,
+    });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Accept diff" }));
+
+    expect(collab.applyHunks).toHaveBeenCalledWith([hunk]);
+    const documentPatches = fetchStub.mock.calls.filter(
+      ([url, init]) =>
+        String(url).includes("/documents/d1") &&
+        (init as RequestInit | undefined)?.method === "PATCH",
     );
-    // The legacy hook is deliberately inert on this branch.
-    expect(state.autosaveOptions?.documentId).toBe("");
+    expect(documentPatches).toHaveLength(0);
+  });
+
+  it("feeds live awareness participants into the sidebar and Share dialog", async () => {
+    collab.participants = [{ name: "Ada", colour: "#ff0044" }];
+    renderShell({ collabEnabled: true });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(screen.getAllByTestId("presence-avatar")[0]?.getAttribute("aria-label")).toBe(
+      "Ada",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+    const dialog = screen.getByRole("dialog", { name: 'Share "My Project"' });
+    expect(dialog.querySelectorAll('[data-testid="presence-avatar"]')).toHaveLength(1);
   });
 
   it("keeps solo-project autosave editable and unsaved edits scheduled", async () => {

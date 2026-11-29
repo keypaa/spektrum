@@ -63,7 +63,7 @@ export interface ProjectSidebarProps {
   user: { name: string; email?: string };
   /** Opens the Share dialog; only shown for registered principals. */
   onInvite(): void;
-  /** Awareness presence from Task 9 (placeholder until then). */
+  /** Live awareness presence from the collaboration hook. */
   participants?: Array<{ name: string; colour: string }>;
 }
 

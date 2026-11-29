@@ -13,6 +13,7 @@ import { applyHunks as applyHunksToText, type DiffHunk } from "@spektrum/shared/
 import { monaco, setupMonacoEnvironment } from "./monaco-environment";
 import { registerLanguages, languageForPath } from "./languages";
 import { createEditorOptions } from "./options";
+import { setMonacoBindingTarget } from "./monaco-bridge";
 
 export interface MonacoEditorHandle {
   getValue(): string;
@@ -125,6 +126,9 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       );
       modelsRef.current.set(path, model);
       editor.setModel(model);
+      // The collaboration hook binds to this model through the bridge; it is
+      // published here (and on every path swap) rather than passed as a prop.
+      setMonacoBindingTarget({ editor, model });
       editor.onDidChangeModelContent(() => {
         if (applyingExternal.current) return;
         const current = editor.getModel();
@@ -150,6 +154,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
 
       return () => {
         el.removeEventListener("contextmenu", onContextMenuEvent);
+        setMonacoBindingTarget(null);
         editor.dispose();
         for (const m of modelsRef.current.values()) m.dispose();
         modelsRef.current.clear();
@@ -179,6 +184,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
         modelsRef.current.set(path, model);
       }
       editor.setModel(model);
+      setMonacoBindingTarget({ editor, model });
       const saved = viewStatesRef.current.get(path);
       if (saved) editor.restoreViewState(saved);
       editor.focus();

@@ -11,9 +11,10 @@ import * as Y from "yjs";
 import { db } from "@spektrum/db";
 import { documents, yjsSnapshots, yjsUpdates } from "@spektrum/db/schema";
 import { revisionHash } from "@spektrum/shared/revision";
+import { ROOM_TEXT_KEY } from "./collab-room";
 
-/** The single Y.Text every room binds. Task 9's client must use this key. */
-export const ROOM_TEXT_KEY = "content";
+/** The single Y.Text every room binds. Task 9's client uses the same constant. */
+export { ROOM_TEXT_KEY };
 
 const TEXT_KINDS: readonly string[] = ["tex", "bib", "csv", "other"];
 

@@ -37,7 +37,7 @@ export interface ShareDialogProps {
   projectName: string;
   canManage: boolean;
   onClose: () => void;
-  /** Awareness presence from Task 9; a placeholder until that task lands. */
+  /** Live awareness presence from the collaboration hook. */
   participants?: ShareParticipant[];
 }
 
