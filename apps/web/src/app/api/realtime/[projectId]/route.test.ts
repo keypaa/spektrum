@@ -3,7 +3,13 @@ import { EventEmitter } from "node:events";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDecoder, readVarUint, readVarUint8Array } from "lib0/decoding";
-import { createEncoder, toUint8Array, writeVarUint, writeVarUint8Array } from "lib0/encoding";
+import {
+  createEncoder,
+  toUint8Array,
+  writeUint8Array,
+  writeVarUint,
+  writeVarUint8Array,
+} from "lib0/encoding";
 import {
   messageYjsSyncStep1,
   messageYjsSyncStep2,
@@ -76,10 +82,13 @@ class FakeSocket extends EventEmitter {
   }
 }
 
+// y-websocket wire shape: [messageSync varUint, sync subtype, ...payload].
+// There is NO length prefix around the sync envelope — the real client calls
+// readSyncMessage directly on the decoder after the message type.
 function frameSync(sync: Uint8Array): Uint8Array {
   const e = createEncoder();
   writeVarUint(e, 0);
-  writeVarUint8Array(e, sync);
+  writeUint8Array(e, sync);
   return toUint8Array(e);
 }
 
@@ -103,35 +112,29 @@ function syncStep2(doc: Y.Doc, stateVector?: Uint8Array): Uint8Array {
 }
 
 function updateFrame(update: Uint8Array): Uint8Array {
-  const e = createEncoder();
-  writeVarUint(e, 0);
-  writeVarUint8Array(e, (() => {
-    const inner = createEncoder();
-    writeVarUint(inner, messageYjsUpdate);
-    writeVarUint8Array(inner, update);
-    return toUint8Array(inner);
-  })());
-  return toUint8Array(e);
+  const inner = createEncoder();
+  writeVarUint(inner, messageYjsUpdate);
+  writeVarUint8Array(inner, update);
+  return frameSync(toUint8Array(inner));
 }
 
 function innerSyncType(frame: Uint8Array): number {
   const d = createDecoder(frame);
-  readVarUint(d);
-  return readVarUint(createDecoder(readVarUint8Array(d)));
+  readVarUint(d); // messageSync
+  return readVarUint(d); // sync subtype
 }
 
 function isSyncMessage(frame: Uint8Array, innerType: number): boolean {
   const d = createDecoder(frame);
   if (readVarUint(d) !== 0) return false;
-  return readVarUint(createDecoder(readVarUint8Array(d))) === innerType;
+  return readVarUint(d) === innerType;
 }
 
 function syncPayload(frame: Uint8Array, innerType: number): Uint8Array {
   const d = createDecoder(frame);
-  readVarUint(d);
-  const sync = createDecoder(readVarUint8Array(d));
-  expect(readVarUint(sync)).toBe(innerType);
-  return readVarUint8Array(sync);
+  readVarUint(d); // messageSync
+  expect(readVarUint(d)).toBe(innerType);
+  return readVarUint8Array(d);
 }
 
 function textUpdate(text: string, doc = new Y.Doc()): Uint8Array {

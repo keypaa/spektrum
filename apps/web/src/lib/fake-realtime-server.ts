@@ -1,7 +1,8 @@
 // Test-only in-process stand-in for the `/api/realtime/<project>?room=...`
-// Yjs handshake. It mirrors the PRODUCTION server route's framing byte-for-byte
-// (including its `frameSync` envelope) so tests exercise the real wire
-// protocol with the REAL `y-websocket` WebsocketProvider.
+// Yjs handshake. It mirrors the production server route's framing byte-for-byte
+// so tests exercise the real wire protocol with the REAL `y-websocket`
+// WebsocketProvider. Sync frames are [messageSync, sync subtype, ...payload]
+// with no length prefix; awareness frames do use a varUint8Array length prefix.
 
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
@@ -29,15 +30,12 @@ export interface FakeSocket {
   close(): void;
 }
 
-/** Production `frameSync`: an outer message type + a length-prefixed envelope. */
-function productionFrameSync(sync: Uint8Array): Uint8Array {
-  const outer = encoding.createEncoder();
-  encoding.writeVarUint(outer, MESSAGE_SYNC);
-  const prefix = encoding.toUint8Array(outer);
-  const frame = new Uint8Array(prefix.length + sync.length);
-  frame.set(prefix, 0);
-  frame.set(sync, prefix.length);
-  return frame;
+/** y-websocket wire shape: the sync subtype follows the message type directly. */
+function frameSync(sync: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, MESSAGE_SYNC);
+  encoding.writeUint8Array(encoder, sync);
+  return encoding.toUint8Array(encoder);
 }
 
 /**
@@ -141,13 +139,9 @@ export class FakeRealtimeServer {
     if (messageType === MESSAGE_AWARENESS) return;
 
     if (messageType !== MESSAGE_SYNC) return;
-    // Exactly what the production route does: read a length-prefixed envelope.
-    let sync: Uint8Array;
-    try {
-      sync = decoding.readVarUint8Array(decoder);
-    } catch {
-      return;
-    }
+    // Exactly what the production route does: the sync subtype is the next
+    // byte after the message type, with no length prefix in between.
+    const sync = bytes.subarray(decoder.pos);
     const syncDecoder = decoding.createDecoder(sync);
     let syncType: number;
     try {
@@ -157,15 +151,15 @@ export class FakeRealtimeServer {
       return;
     }
     const answer = encoding.createEncoder();
+    readSyncMessage(decoding.createDecoder(sync), answer, this.doc, this);
+    const reply = encoding.toUint8Array(answer);
     if (syncType === SYNC_STEP1) {
       this.processedSyncStep1 += 1;
-      readSyncMessage(decoding.createDecoder(sync), answer, this.doc, this);
-      const reply = encoding.toUint8Array(answer);
-      if (reply.length > 1) this.deliver(socket, productionFrameSync(reply));
+      if (reply.length > 1) this.deliver(socket, frameSync(reply));
       this.sendAwareness(socket);
     } else {
       this.processedUpdates += 1;
-      readSyncMessage(decoding.createDecoder(sync), answer, this.doc, this);
+      if (reply.length > 1) this.deliver(socket, frameSync(reply));
     }
   }
 

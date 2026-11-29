@@ -34,7 +34,13 @@ import { getDocumentByIdForProject } from "../../../../lib/documents";
 import { realtimeBus, type RealtimeBus } from "@spektrum/shared/realtime-bus";
 import { BUDGETS, consume } from "@spektrum/shared/rate-limit";
 import { createDecoder, readVarUint, readVarUint8Array } from "lib0/decoding";
-import { createEncoder, toUint8Array, writeVarUint, writeVarUint8Array } from "lib0/encoding";
+import {
+  createEncoder,
+  toUint8Array,
+  writeUint8Array,
+  writeVarUint,
+  writeVarUint8Array,
+} from "lib0/encoding";
 import {
   applyAwarenessUpdate,
   Awareness,
@@ -94,10 +100,15 @@ interface Session {
 /** Sockets sharing this function instance; the bus handles every other one. */
 const localSessions = new Map<string, Set<Session>>();
 
+/** y-websocket wire shape: [messageSync, sync subtype, ...payload]. There is
+ *  no length prefix around the sync envelope — the client's
+ *  `messageHandlers[messageSync]` calls `readSyncMessage` directly on the
+ *  decoder after the message type. Awareness frames DO use a length prefix
+ *  (see frameAwareness), which is why only this helper appends raw bytes. */
 function frameSync(sync: Uint8Array): Uint8Array {
   const encoder = createEncoder();
   writeVarUint(encoder, MESSAGE_SYNC);
-  writeVarUint8Array(encoder, sync);
+  writeUint8Array(encoder, sync);
   return toUint8Array(encoder);
 }
 
@@ -273,8 +284,10 @@ export async function serveRoomSocket(
     }
 
     if (messageType !== MESSAGE_SYNC) return;
-    const sync = readVarUint8Array(decoder);
-    const syncDecoder = createDecoder(sync);
+    // The sync subtype follows the message type directly — no length prefix.
+    // Reuse the decoder at its current position so the state vector / update
+    // payloads (which ARE varUint8Array-encoded by y-protocols) read correctly.
+    const syncDecoder = decoder;
     const syncType = readVarUint(syncDecoder);
 
     if (syncType === messageYjsSyncStep1) {

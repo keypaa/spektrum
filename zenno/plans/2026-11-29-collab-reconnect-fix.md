@@ -7,6 +7,23 @@
 **Tech Stack:** Next 16, React 19, yjs 13.6.33, y-websocket 3.1.0, vitest/jsdom.
 **Spec:** zenno/specs/2026-11-29-collab-reconnect-fix-design.md
 
+## Amendment (2026-11-29, authorised by owner)
+
+The deterministic reproduction (Task 1) disproved the suspected client-side
+provider-lifecycle race. The real `y-websocket` 3.1.0 client **does** send sync
+step 1 on open (captured frame `[0, 0, 1, 0]`); the root cause is a wire-format
+mismatch in the server route: `frameSync` added and `handleMessage` expected a
+`writeVarUint8Array`/`readVarUint8Array` length prefix around the sync envelope,
+but y-websocket's `messageHandlers[messageSync]` calls `readSyncMessage`
+directly on the frame after the message-type varuint — there is no such prefix.
+Both directions were broken; the server silently swallowed client sync frames
+and the client misparsed server sync frames. Task 2's prescribed hook-lifecycle
+change is therefore **replaced** by a fix to
+`apps/web/src/app/api/realtime/[projectId]/route.ts` (and the route test helpers,
+which had encoded the same nonstandard framing). Awareness framing was correct
+and is unchanged. Task 3's presence/status fix stands as originally planned.
+`use-collab-document.ts` is unchanged.
+
 ## Global Constraints
 - Branch free-serverless-deploy; own worktree; no push/deploy; never main.
 - Webpack build + BLAKE3 stub; no Turbopack; TDD; commit after each task.
