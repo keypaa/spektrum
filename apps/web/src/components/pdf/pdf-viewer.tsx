@@ -75,6 +75,8 @@ interface PdfViewerProps {
   onPageDoubleClick?: (page: number, x: number, y: number) => void;
   searchQuery?: string;
   pageRef?: React.MutableRefObject<PdfViewerHandle | null>;
+  /** A text-layer drag selection (empty text clears the highlight). */
+  onTextSelect?: (page: number, text: string) => void;
 }
 
 function PageCanvas({
@@ -150,6 +152,7 @@ export function PdfViewer({
   onPageDoubleClick,
   searchQuery = "",
   pageRef,
+  onTextSelect,
 }: PdfViewerProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
   const docRef = useRef<PDFDocumentProxy | null>(null);
@@ -358,6 +361,14 @@ export function PdfViewer({
                     (event.clientX - rect.left) / rect.width,
                     (event.clientY - rect.top) / rect.height,
                   );
+                }
+              : undefined
+          }
+          onMouseUp={
+            onTextSelect
+              ? () => {
+                  const text = window.getSelection()?.toString().trim() ?? "";
+                  onTextSelect(page, text);
                 }
               : undefined
           }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({ containers: [] as HTMLElement[] }));
@@ -62,4 +62,50 @@ it("renders a PDF.js text layer over the canvas so the text is selectable", asyn
   const layer = document.querySelector(".pdf-text-layer") as HTMLElement;
   expect(state.containers).toHaveLength(1);
   expect(layer.style.getPropertyValue("--total-scale-factor")).toBe("1");
+});
+
+
+it("publishes the selected text layer text with its page", async () => {
+  const onTextSelect = vi.fn();
+  render(
+    <PdfViewer
+      pdfUrl="/render.pdf"
+      revision="r1"
+      zoom={1}
+      onTextSelect={onTextSelect}
+    />,
+  );
+
+  await waitFor(() =>
+    expect(document.querySelector(".pdf-text-layer")).not.toBeNull(),
+  );
+  const layer = document.querySelector(".pdf-text-layer") as HTMLElement;
+  layer.appendChild(document.createTextNode("Hello world"));
+  const range = document.createRange();
+  range.selectNodeContents(layer);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+
+  const page = document.querySelector('[data-page="1"]') as HTMLElement;
+  fireEvent.mouseUp(page);
+  expect(onTextSelect).toHaveBeenCalledWith(1, "Hello world");
+});
+
+it("publishes an empty selection so a stale highlight is cleared", async () => {
+  const onTextSelect = vi.fn();
+  render(
+    <PdfViewer
+      pdfUrl="/render.pdf"
+      revision="r1"
+      zoom={1}
+      onTextSelect={onTextSelect}
+    />,
+  );
+  await waitFor(() =>
+    expect(document.querySelector(".pdf-text-layer")).not.toBeNull(),
+  );
+  const page = document.querySelector('[data-page="1"]') as HTMLElement;
+  fireEvent.mouseUp(page);
+  expect(onTextSelect).toHaveBeenCalledWith(1, "");
 });

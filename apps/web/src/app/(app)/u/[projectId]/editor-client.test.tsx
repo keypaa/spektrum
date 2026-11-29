@@ -60,6 +60,13 @@ const chat = vi.hoisted(() => ({
   rerun: vi.fn(),
 }));
 
+// The SyncTeX map is fetched over HTTP; feed a controlled map into the shell so
+// PDF text selection can be resolved to source lines without a render server.
+const synctex = vi.hoisted(() => ({ map: null as import("@spektrum/shared/compile").SyncTexMap | null }));
+vi.mock("@/lib/synctex-client", () => ({
+  fetchSyncTex: vi.fn(async () => synctex.map),
+}));
+
 // The editor now drives local compilation through a hook; keep its state
 // controllable so the tests can push queued/result events into the shell.
 const compile = vi.hoisted(() => ({
@@ -326,6 +333,134 @@ describe("EditorClient selection wiring", () => {
     renderShell();
     await (state.composerProps?.beforeSend as () => Promise<void>)();
     expect(state.flush).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("EditorClient PDF text selection sync", () => {
+  const rev = "b".repeat(64);
+  const initialRender = {
+    isCurrent: true,
+    status: "ok",
+    revision: rev,
+    pdfUrl: "blob:local-pdf",
+    lastOkRevision: rev,
+    mainFile: "main.tex",
+    durationMs: 12,
+    diagnostics: [],
+    stats: null,
+  };
+  const docs: DocumentRecord[] = [
+    {
+      id: "d1",
+      path: "main.tex",
+      kind: "tex",
+      updatedAt: "2026-11-12T10:00:00.000Z",
+      content: "first line\nsecond line\nHello world\nfourth line",
+      blobKey: null,
+    },
+  ];
+
+  beforeEach(() => {
+    synctex.map = null;
+    state.revealRange.mockClear();
+    state.pdfViewerProps = null;
+  });
+
+  function select(page: number, text: string): void {
+    const handler = state.pdfViewerProps?.onTextSelect as
+      | ((page: number, text: string) => void)
+      | undefined;
+    if (!handler) throw new Error("no onTextSelect handler on the PDF viewer");
+    act(() => handler(page, text));
+  }
+
+  it("looks up the selection after a debounce and reveals the mapped line", async () => {
+    synctex.map = {
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [{ y: 0.4, path: "main.tex", line: 3 }],
+        },
+      ],
+    };
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    // Let the async fetch of the SyncTeX map settle before selecting.
+    await act(async () => {});
+
+    select(1, "Hello world");
+    expect(state.revealRange).not.toHaveBeenCalled();
+
+    await waitFor(() =>
+      expect(state.revealRange).toHaveBeenCalledWith(3, 4),
+    );
+  });
+
+  it("does nothing when there is no SyncTeX map", async () => {
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    await act(async () => {});
+    select(1, "Hello world");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(state.revealRange).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the selected text matches no anchor", async () => {
+    synctex.map = {
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [{ y: 0.4, path: "main.tex", line: 3 }],
+        },
+      ],
+    };
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    await act(async () => {});
+    select(1, "unrelated prose");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(state.revealRange).not.toHaveBeenCalled();
+  });
+
+  it("reveals every mapped line of a multi-line selection", async () => {
+    synctex.map = {
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [
+            { y: 0.2, path: "main.tex", line: 1 },
+            { y: 0.4, path: "main.tex", line: 3 },
+          ],
+        },
+      ],
+    };
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    await act(async () => {});
+    select(1, "first line Hello world");
+    await waitFor(() =>
+      expect(state.revealRange).toHaveBeenCalledWith(1, 2),
+    );
+    expect(state.revealRange).toHaveBeenCalledWith(3, 4);
   });
 });
 

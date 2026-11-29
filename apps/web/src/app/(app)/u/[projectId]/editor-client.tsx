@@ -94,6 +94,15 @@ import {
 import { fetchSyncTex } from "@/lib/synctex-client";
 import { nearestForward } from "@/components/pdf/use-sync-scroll";
 import { nearestAnchor } from "@/components/pdf/use-sync-jump";
+import {
+  annotateSyncMap,
+  linesForPdfSelection,
+} from "@/components/pdf/use-sync-backward";
+import {
+  setPdfTextSelection,
+  subscribePdfTextSelections,
+  type PdfTextSelection,
+} from "@/components/pdf/pdf-selection-store";
 import type { Diagnostic, ProjectStats, SyncTexMap } from "@spektrum/shared";
 import {
   IconArrowRight,
@@ -1069,6 +1078,44 @@ export function EditorClient({
     [flushLegacy, tabs.active, activeDoc?.kind],
   );
 
+  // PDF text selection → source highlight (Plan 3). The viewer publishes one
+  // selection per page; after a short debounce every mapped line is revealed
+  // in Monaco. No map / no match is deliberately a no-op.
+  const [pdfSelections, setPdfSelections] = useState<PdfTextSelection[]>([]);
+  useEffect(() => subscribePdfTextSelections(setPdfSelections), []);
+  const selectionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (selectionTimer.current) clearTimeout(selectionTimer.current);
+    if (pdfSelections.length === 0) return;
+    selectionTimer.current = setTimeout(() => {
+      const annotated = syncMap
+        ? annotateSyncMap(syncMap, docsRef.current)
+        : null;
+      const ranges = pdfSelections.flatMap((selection) =>
+        linesForPdfSelection(annotated, selection.page, selection.text),
+      );
+      if (ranges.length === 0) return;
+      // Navigate once per file; revealRange selects each mapped line, so a
+      // multi-line/multi-page selection highlights every range it maps to.
+      const paths = [...new Set(ranges.map((range) => range.path))];
+      for (const path of paths) {
+        const lines = ranges
+          .filter((range) => range.path === path)
+          .map((range) => range.line);
+        const reveal = () => {
+          for (const line of lines) {
+            editorRef.current?.revealRange(line, line + 1);
+          }
+        };
+        if (path === activePathRef.current) reveal();
+        else void openDocument(path).then(reveal);
+      }
+    }, 160);
+    return () => {
+      if (selectionTimer.current) clearTimeout(selectionTimer.current);
+    };
+  }, [pdfSelections, syncMap, openDocument]);
+
   // --- Diff review (spec §7.4): one inline Monaco diff at a time. ---------
   const [diffStale, setDiffStale] = useState(false);
   const loadedWaiters = useRef(new Map<string, () => void>());
@@ -1987,6 +2034,9 @@ export function EditorClient({
                 onNumPages={setNumPages}
                 onPageChange={setPage}
                 onPageDoubleClick={onPdfDoubleClick}
+                onTextSelect={(page, text) =>
+                  setPdfTextSelection(text ? { page, text } : null)
+                }
                 pageRef={pdfPageRef}
               />
             </div>
