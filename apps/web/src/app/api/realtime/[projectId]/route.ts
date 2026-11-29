@@ -250,20 +250,36 @@ export async function serveRoomSocket(
     if (syncType !== messageYjsSyncStep2 && syncType !== messageYjsUpdate) return;
 
     const update = readVarUint8Array(syncDecoder);
-    // Decision 20: viewers get sync/awareness but may never mutate the doc.
+    if (syncType === messageYjsSyncStep2) {
+      // Step2 is the client's answer to the step1 we send on connect: it is
+      // part of the normal handshake, so EVERY role must be able to apply it.
+      // It carries state the sender already persisted — never re-persist or
+      // re-publish it here.
+      Y.applyUpdate(doc, update, "sync-step2");
+      return;
+    }
+
+    // Decision 20: only a real document update needs editor access. Viewers
+    // keep their sync/awareness connection; they simply cannot mutate.
     try {
       await requireProjectAccess(principal, projectId, "editor");
     } catch {
       socket.close(4403, "editor access required");
       return;
     }
-    await appendUpdate(projectId, documentId, update, () =>
-      publish({ instance, kind: "update", payload: base64(update) }),
-    );
+    // Durability comes first, then in-memory consistency. A bus failure is
+    // isolated below so it cannot strand the local doc or its peers stale.
+    await appendUpdate(projectId, documentId, update);
     Y.applyUpdate(doc, update, "socket");
     relayLocal(channel, updateFrame(update), session);
     pending += 1;
     if (pending >= COMPACTION_THRESHOLD) await compact();
+    try {
+      await publish({ instance, kind: "update", payload: base64(update) });
+    } catch {
+      // Best effort: the row is committed and every local socket is current;
+      // remote peers resync from Postgres on their next connection.
+    }
   }
 
   // Serialise message handling so persistence and publication keep wire order.

@@ -109,6 +109,20 @@ function innerSyncType(frame: Uint8Array): number {
   return readVarUint(createDecoder(readVarUint8Array(d)));
 }
 
+function isSyncMessage(frame: Uint8Array, innerType: number): boolean {
+  const d = createDecoder(frame);
+  if (readVarUint(d) !== 0) return false;
+  return readVarUint(createDecoder(readVarUint8Array(d))) === innerType;
+}
+
+function syncPayload(frame: Uint8Array, innerType: number): Uint8Array {
+  const d = createDecoder(frame);
+  readVarUint(d);
+  const sync = createDecoder(readVarUint8Array(d));
+  expect(readVarUint(sync)).toBe(innerType);
+  return readVarUint8Array(sync);
+}
+
 function textUpdate(text: string, doc = new Y.Doc()): Uint8Array {
   const ytext = doc.getText(ROOM_TEXT_KEY);
   ytext.insert(ytext.length, text);
@@ -228,9 +242,14 @@ describe("GET /api/realtime/[projectId]", () => {
 
     const serverState = Y.encodeStateVector(await import("../../../../lib/yjs-store").then((m) => m.loadRoom(projectId, documentId)));
     send(ws, frameSync(syncStep2(client, serverState)));
-    await vi.waitFor(async () => {
-      expect(await roomText(projectId, documentId)).toContain("client text");
-    });
+    // Step2 is applied locally but not re-persisted (the sender owns the row).
+    const afterStep2 = ws.sent.length;
+    send(ws, frameSync(syncStep1(new Y.Doc())));
+    await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(afterStep2));
+    const applied = new Y.Doc();
+    Y.applyUpdate(applied, syncPayload(ws.sent.at(-1)!, messageYjsSyncStep2));
+    expect(applied.getText(ROOM_TEXT_KEY).toString()).toContain("client text");
+    expect(await updateRows(documentId)).toHaveLength(0);
   });
 
   it("persists and publishes an update, with the row present before publish", async () => {
@@ -292,6 +311,58 @@ describe("GET /api/realtime/[projectId]", () => {
     })?.[1] as string | undefined;
     expect(payload).toBeDefined();
     expect(ws.closed).toBeNull();
+  });
+
+  it("accepts a sync step2 from a viewer without persisting it", async () => {
+    getSessionMock.mockResolvedValue({ user: { id: VIEWER, role: "member" } });
+    const ws = await openSocket(projectId, documentId);
+    const client = new Y.Doc();
+    client.getText(ROOM_TEXT_KEY).insert(0, "viewer sync payload");
+
+    send(ws, frameSync(syncStep2(client)));
+    // An empty state vector makes the server answer with its complete state,
+    // proving the viewer's step2 was applied to the local doc.
+    const before = ws.sent.length;
+    send(ws, frameSync(syncStep1(new Y.Doc())));
+    await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(before));
+
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, syncPayload(ws.sent.at(-1)!, messageYjsSyncStep2));
+    expect(replica.getText(ROOM_TEXT_KEY).toString()).toContain("viewer sync payload");
+    expect(ws.closed).toBeNull();
+    expect(await updateRows(documentId)).toHaveLength(0);
+    expect(publishMock.mock.calls.some((c) => {
+      const envelope = JSON.parse(Buffer.from(c[1] as string, "base64").toString("utf8")) as { kind: string };
+      return envelope.kind === "update";
+    })).toBe(false);
+  });
+
+  it("keeps the local doc and a peer in sync when publishing fails", async () => {
+    publishMock.mockImplementation(async () => {
+      throw new Error("Upstash unavailable");
+    });
+    const sender = await openSocket(projectId, documentId);
+    const peer = await openSocket(projectId, documentId);
+    const update = textUpdate("survives bus outage");
+
+    send(sender, updateFrame(update));
+    await vi.waitFor(() =>
+      expect(peer.sent.some((frame) => isSyncMessage(frame, messageYjsUpdate))).toBe(true),
+    );
+    const relayed = peer.sent.filter((frame) => isSyncMessage(frame, messageYjsUpdate)).at(-1)!;
+    const peerDoc = new Y.Doc();
+    Y.applyUpdate(peerDoc, syncPayload(relayed, messageYjsUpdate));
+    expect(peerDoc.getText(ROOM_TEXT_KEY).toString()).toContain("survives bus outage");
+
+    const before = sender.sent.length;
+    send(sender, frameSync(syncStep1(new Y.Doc())));
+    await vi.waitFor(() => expect(sender.sent.length).toBeGreaterThan(before));
+    const localDoc = new Y.Doc();
+    Y.applyUpdate(localDoc, syncPayload(sender.sent.at(-1)!, messageYjsSyncStep2));
+    expect(localDoc.getText(ROOM_TEXT_KEY).toString()).toContain("survives bus outage");
+
+    expect(await updateRows(documentId)).toHaveLength(1);
+    expect(sender.closed).toBeNull();
   });
 
   it("flushes the pending compaction batch on socket close", async () => {
