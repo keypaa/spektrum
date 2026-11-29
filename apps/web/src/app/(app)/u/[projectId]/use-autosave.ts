@@ -37,6 +37,9 @@ export interface AutosaveOptions {
   onSaved(result: SaveResult): void;
   onConflict(current: DocumentRecord): void;
   onError(): void;
+  /** False on a Yjs room: the collab hook owns persistence, so neither the
+   *  debounce nor the blur/unload listeners may issue a legacy PATCH. */
+  enabled?: boolean;
 }
 
 /** A save is bound to the document it was scheduled for, and to the baseline
@@ -80,6 +83,8 @@ export function useAutosave(options: AutosaveOptions): AutosaveHandle {
 
   const send = useCallback(async (target: SaveTarget, keepalive = false): Promise<void> => {
     const o = optionsRef.current;
+    // A Yjs room disables the whole legacy path, including unload flushes.
+    if (o.enabled === false) return;
     // A binary preview has no text document to save. This also protects the
     // pagehide/visibility paths, which fire outside the editor's control.
     if (!target.documentId) return;

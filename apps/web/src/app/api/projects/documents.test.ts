@@ -1,4 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 import { eq } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
 import { projects, users } from "@spektrum/db/schema";
@@ -10,6 +12,12 @@ const ownerId = `docroute-owner-${crypto.randomUUID()}`;
 vi.mock("@/auth/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/auth/session")>()),
   requireUser: async () => ({ id: ownerId, email: "route@test.local", role: "member" }),
+}));
+// The project routes resolve a principal per request; keep the real access
+// layer (so DB ownership still applies) but supply the test owner's identity.
+vi.mock("@/lib/access", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/access")>()),
+  resolvePrincipal: async () => ({ kind: "user", id: ownerId, role: "member" }),
 }));
 
 import { GET as getTree } from "./[projectId]/tree/route";

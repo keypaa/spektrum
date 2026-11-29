@@ -51,7 +51,9 @@ function renderSidebar(overrides: Partial<React.ComponentProps<typeof ProjectSid
     onRenameThread: vi.fn(),
     onDeleteThread: vi.fn(),
     onRegenerateThread: vi.fn(),
+    onInvite: vi.fn(),
     user: { name: "Keylhan Paumard", email: "owner@spektrum.local" },
+    participants: [],
     ...overrides,
   };
   // Stateful wrapper: the section is controlled, so the harness owns the state
@@ -192,16 +194,62 @@ describe("ProjectSidebar", () => {
     expect(props.onSwitchProject).toHaveBeenCalledWith("p2");
   });
 
-  it("shows the workspace logo, account avatar and view controls in the header", async () => {
+  it("shows the workspace logo, Invite button and view controls in the header", async () => {
     const { props } = renderSidebar();
     expect(screen.getByRole("button", { name: "Go to homepage" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Keylhan Paumard account" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Invite" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "View controls" }));
     expect(screen.getByTestId("view-controls-menu")).toBeTruthy();
     await userEvent.click(screen.getByRole("switch", { name: "Sidebar" }));
     expect(props.onViewChange).toHaveBeenCalledWith(
       expect.objectContaining({ sidebar: false }),
     );
+  });
+
+  it("renders the bottom account chip and no top account avatar", () => {
+    renderSidebar();
+    const accounts = screen.getAllByRole("button", {
+      name: "Keylhan Paumard account",
+    });
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]!.closest('[data-testid="account-chip"]')).toBeTruthy();
+    expect(screen.getByTestId("account-chip").textContent).toContain(
+      "Personal workspace",
+    );
+  });
+
+  it("clicking the Invite button opens the Share dialog", async () => {
+    const { props } = renderSidebar();
+    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+    expect(props.onInvite).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the Invite button for a guest and adapts the account chip", () => {
+    renderSidebar({ user: { name: "Guest ABCD" } });
+    expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
+    expect(screen.getByTestId("account-chip").textContent).toContain("Guest ABCD");
+    expect(screen.queryByText("Personal workspace")).toBeNull();
+  });
+
+  it("hides the Invite button for a registered non-member even with an email", () => {
+    renderSidebar({
+      canInvite: false,
+      user: { name: "Link Visitor", email: "visitor@example.com" },
+    });
+    expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
+  });
+
+  it("shows at most three presence avatars plus an overflow count", () => {
+    renderSidebar({
+      participants: [
+        { name: "Ada", colour: "#abc" },
+        { name: "Grace", colour: "#def" },
+        { name: "Alan", colour: "#123" },
+        { name: "Bob", colour: "#456" },
+      ],
+    });
+    expect(screen.getAllByTestId("presence-avatar")).toHaveLength(3);
+    expect(screen.getByText("+1")).toBeTruthy();
   });
 
   it("the logo returns to the project homepage", async () => {

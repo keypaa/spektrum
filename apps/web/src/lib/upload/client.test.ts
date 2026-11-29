@@ -48,6 +48,33 @@ describe("uploadBytesToR2", () => {
     expect(putInit?.body).toBe(bytes);
   });
 
+  it("uses an explicit signPath for project-scoped render artifacts", async () => {
+    const signPath = "/api/projects/p1/render-artifacts/sign";
+    const signed = {
+      key: "u/owner-1/render/00000000-0000-4000-8000-000000000000.pdf",
+      url: "https://r2.test/upload",
+      headers: { "Content-Type": "application/pdf" },
+      expiresAt: "2026-11-27T12:00:00.000Z",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === signPath) return new Response(JSON.stringify(signed), { status: 201 });
+      return new Response(null, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const key = await uploadBytesToR2({
+      bytes: new Uint8Array([1]),
+      contentType: "application/pdf",
+      kind: "render",
+      ext: "pdf",
+      projectId: "p1",
+      signPath,
+    });
+
+    expect(key).toBe(signed.key);
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(signPath);
+  });
+
   it("throws the signed route's error and never PUTs when signing fails", async () => {
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ error: "too_large" }), { status: 413 }),

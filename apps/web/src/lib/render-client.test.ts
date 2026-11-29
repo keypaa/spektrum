@@ -47,6 +47,7 @@ function stubFetch() {
   const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const target = String(url);
     state.calls.push([target, init]);
+    if (target.includes("/projections/flush")) return json({ revision: REVISION });
     if (target.includes("/compile")) return json({ revision: REVISION, cached: false });
     if (target.includes("/tree")) {
       return json({
@@ -133,6 +134,7 @@ describe("runLocalCompile", () => {
       kind: "render",
       ext: "pdf",
       projectId: "p1",
+      signPath: "/api/projects/p1/render-artifacts/sign",
     });
     expect(uploadBytesToR2).toHaveBeenNthCalledWith(2, {
       bytes: state.outcome!.synctex,
@@ -140,6 +142,7 @@ describe("runLocalCompile", () => {
       kind: "render",
       ext: "synctex",
       projectId: "p1",
+      signPath: "/api/projects/p1/render-artifacts/sign",
     });
 
     const commit = state.calls.find(([url]) => url.includes("/renders"));

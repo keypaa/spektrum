@@ -15,6 +15,8 @@ import type {
   DocumentRecord,
   DocumentSummary,
 } from "@/lib/documents";
+import type { ProjectRole } from "@/lib/access";
+import { canUseRoom } from "@/lib/collab-eligibility";
 import {
   createDocumentRequest,
   deleteDocumentRequest,
@@ -23,6 +25,10 @@ import {
   uploadDocumentsRequest,
 } from "@/lib/document-client";
 import { saveDocumentRequest, type SaveResult } from "@/lib/save-document";
+import {
+  useAwarenessParticipants,
+  useCollabDocument,
+} from "@/lib/use-collab-document";
 import { usePreferences } from "@/components/preferences-provider";
 import { ProjectSidebar } from "./sidebar/project-sidebar";
 import type { ChatThreadSummary } from "./sidebar/chat-list";
@@ -123,7 +129,8 @@ export interface EditorClientProps {
   project: { id: string; name: string };
   /** All projects owned by this user, for the sidebar project switcher. */
   projects: Array<{ id: string; name: string }>;
-  documents: DocumentSummary[];
+  /** Full records: room eligibility needs blobKey and content, not just kind. */
+  documents: DocumentRecord[];
   initialDocument: DocumentRecord | null;
   /** The project's main file path (for the compile request). */
   mainFilePath?: string;
@@ -139,7 +146,20 @@ export interface EditorClientProps {
     diagnostics: Diagnostic[];
     stats: ProjectStats | null;
   } | null;
-  user: { name: string; email: string };
+  /** Guests have a display name but no account email. */
+  user: { name: string; email?: string };
+  /** Owner-only sharing management, from the project role at page load. */
+  canManage?: boolean;
+  /** Owner/member principal may see the Invite button (decision 23). */
+  canInvite?: boolean;
+  /** Optional presence placeholder; live awareness overrides it in a room. */
+  participants?: Array<{ name: string; colour: string }>;
+  /** Project is link-shared or has at least one member row (RSC-computed). */
+  collabEnabled: boolean;
+  /** Resolved project role; `viewer` is read-only even inside a room. */
+  role: ProjectRole;
+  /** True for a viewer principal, passed down by the RSC. */
+  readOnly: boolean;
   aiEnabled: boolean;
 }
 
@@ -155,6 +175,12 @@ export function EditorClient({
   mainFilePath = "",
   initialRender = null,
   user,
+  canManage = false,
+  canInvite = false,
+  participants = [],
+  collabEnabled,
+  role,
+  readOnly,
   aiEnabled,
 }: EditorClientProps): ReactElement {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -196,7 +222,7 @@ export function EditorClient({
   const [activeSection, setActiveSection] = useState<"files" | "chats">("files");
   const [view, setView] = useState<ViewVisibility>(DEFAULT_VIEW);
   const layout = layoutForView(view);
-  const [docs, setDocs] = useState<DocumentSummary[]>(documents);
+  const [docs, setDocs] = useState<DocumentRecord[]>(documents);
   const [buffer, setBuffer] = useState(initialDocument?.content ?? "");
   const outline = useMemo(() => parseOutline(buffer), [buffer]);
   const [baseline, setBaseline] = useState(initialDocument?.updatedAt ?? "");
@@ -231,6 +257,9 @@ export function EditorClient({
   const [chatPoppedOut, setChatPoppedOut] = useState(false);
   const [currentOverride, setCurrentOverride] = useState<string | null>(null);
   const [compileNotice, setCompileNotice] = useState<string | null>(null);
+  // A 4404 terminal close is a live role downgrade. Stay read-only until the
+  // refreshed RSC confirms the new role (or an explicit editor promotion).
+  const [collabDowngraded, setCollabDowngraded] = useState(false);
   const chatSlotRef = useRef<HTMLDivElement>(null);
   const chatDrag = useRef<{ startY: number; startHeight: number } | null>(null);
 
@@ -301,6 +330,33 @@ export function EditorClient({
 
   const activePath = tabs.active;
   const activeDoc = docs.find((d) => d.path === activePath) ?? null;
+  // Decision 21: gate on the full active record (blobKey and content), never
+  // on DocumentSummary.kind alone — an inline .tex and a blob-backed .tex
+  // share the same kind. A room-backed document uses Yjs; solo projects and
+  // binary previews keep the legacy autosave path unchanged.
+  const collabMode =
+    collabEnabled && activeDoc && canUseRoom(activeDoc) ? "collab" : "legacy";
+  const collabReadOnly = readOnly || role === "viewer" || collabDowngraded;
+  useEffect(() => {
+    // The refresh triggered below has landed: its RSC role is authoritative.
+    if (readOnly || role === "viewer") setCollabDowngraded(false);
+  }, [readOnly, role]);
+  const collab = useCollabDocument({
+    projectId: project.id,
+    documentId: collabMode === "collab" ? (activeDoc?.id ?? "") : "",
+    enabled: collabMode === "collab",
+    readOnly: collabReadOnly,
+    user: { name: user.name },
+    onClose: (event) => {
+      if (event.code !== 4404) return;
+      setCollabDowngraded(true);
+      router.refresh();
+    },
+  });
+  // Real awareness presence replaces the RSC placeholder when a room is live.
+  const liveParticipants = useAwarenessParticipants(collab.awareness);
+  const visibleParticipants =
+    liveParticipants.length > 0 ? liveParticipants : participants;
   // Binary documents have no editor buffer: PDFs go to the canvas viewer and
   // images to an <img>, instead of Monaco showing an empty document.
   const preview =
@@ -344,6 +400,19 @@ export function EditorClient({
     getDocumentRequest(project.id, activePath)
       .then((doc) => {
         if (cancelled) return;
+        // Keep the authoritative full record for room eligibility: a tab's
+        // summary cannot distinguish an inline .tex from a blob-backed one.
+        setDocs((prev) => prev.map((d) => (d.path === activePath ? doc : d)));
+        if (collabMode === "collab") {
+          // Y.Text is the only text writer in a room. Advancing the baseline
+          // and loadedPath unlocks the editor, but the fetched DB content is
+          // deliberately NOT applied: the binding supplies Y.Text's text, and
+          // `editedSince` cannot see peer edits that landed during the GET.
+          setBaseline(doc.updatedAt);
+          setLoadedId(doc.id);
+          setLoadedPath(activePath);
+          return;
+        }
         const editedSince = (editorRef.current?.getValue() ?? "") !== valueAtStart;
         if (!editedSince) {
           setBuffer(doc.content ?? "");
@@ -369,7 +438,7 @@ export function EditorClient({
     return () => {
       cancelled = true;
     };
-  }, [activePath, loadedPath, project.id, activeDoc?.kind]);
+  }, [activePath, loadedPath, project.id, activeDoc?.kind, collabMode]);
 
   const flashSaveNote = useCallback((kind: "saving" | "error") => {
     setSaveNote(kind);
@@ -379,7 +448,11 @@ export function EditorClient({
 
   const autosave = useAutosave({
     projectId: project.id,
+    // The document id is always real: a room disables the legacy path through
+    // `enabled`, which also covers blur/unload flushes. Solo projects are
+    // byte-for-byte unchanged.
     documentId: preview ? "" : activeDoc?.id ?? "",
+    enabled: collabMode !== "collab",
     // The editor is the source of truth for the live buffer; React state lags
     // a render behind it, and an unload-flush cannot afford that lag.
     getValue: () => editorRef.current?.getValue() ?? bufferRef.current,
@@ -391,6 +464,9 @@ export function EditorClient({
       if (preferences.realtimeCompilation) void compile();
     },
     onConflict: (current) => {
+      // Rooms never issue a legacy PATCH, so a 409 cannot originate here. The
+      // guard is explicit: DB text must not replace Y.Text in any code path.
+      if (collabMode === "collab") return;
       // §11.0: last write wins per document, but the losing tab reloads the
       // document (and keeps the cursor).
       const position = editorRef.current?.getPosition();
@@ -404,6 +480,14 @@ export function EditorClient({
     },
     onError: () => flashSaveNote("error"),
   });
+
+  // Collab rooms never go through a legacy PATCH, including the unload and
+  // navigation flushes; their text lives in Y.Text and is projected by the
+  // server. `useAutosave`'s own unload listeners are disabled by `enabled`.
+  const flushLegacy = useCallback(
+    () => (collabMode === "collab" ? Promise.resolve() : autosave.flush()),
+    [autosave, collabMode],
+  );
 
   const { status: renderStatus, start: startLocalCompile } = useLocalCompile(
     project.id,
@@ -525,7 +609,7 @@ export function EditorClient({
     navigatingAway.current = true;
     chat.stop();
     // Neither the autosave debounce nor the chat stream may outlive this page.
-    await autosave.flush();
+    await flushLegacy();
     router.push(href);
   };
 
@@ -741,6 +825,25 @@ export function EditorClient({
     await startLocalCompile(mainFilePath);
   }, [mainFilePath, startLocalCompile]);
 
+  // A room has no save callback to compile from. Both local keystrokes and
+  // remote Y.Text deltas reach onBufferChange, so they share this debounce.
+  const collabCompileTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleCollabCompile = useCallback(() => {
+    if (collabMode !== "collab" || !preferences.realtimeCompilation) return;
+    if (collabCompileTimer.current) clearTimeout(collabCompileTimer.current);
+    collabCompileTimer.current = setTimeout(() => {
+      collabCompileTimer.current = null;
+      void compile();
+    }, 400);
+  }, [collabMode, preferences.realtimeCompilation, compile]);
+
+  useEffect(
+    () => () => {
+      if (collabCompileTimer.current) clearTimeout(collabCompileTimer.current);
+    },
+    [],
+  );
+
   // Project open: compile when the persisted render is not the current revision.
   const mountCompiled = useRef(false);
   useEffect(() => {
@@ -759,32 +862,44 @@ export function EditorClient({
     if (dirty) return;
     void getDocumentRequest(project.id, activePath ?? "")
       .then((doc) => {
-        setBuffer(doc.content ?? "");
+        setDocs((prev) => prev.map((d) => (d.path === activePath ? doc : d)));
         setBaseline(doc.updatedAt);
+        if (collabMode === "collab") {
+          // Same rule as the load effect: the DB snapshot can be stale, and
+          // MonacoBinding would feed it straight back into Y.Text.
+          return;
+        }
+        setBuffer(doc.content ?? "");
         editorRef.current?.loadValue(doc.content ?? "");
       })
       .catch(() => undefined);
-  }, [renderStatus, activeDoc?.id, activePath, project.id]);
+  }, [renderStatus, activeDoc?.id, activePath, project.id, collabMode]);
 
   // Cmd/Ctrl+S forces a save.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void autosave.flush().then(() => compile());
+        void flushLegacy().then(() => compile());
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [autosave]);
+  }, [flushLegacy, compile]);
 
   const onBufferChange = useCallback(
     (value: string) => {
       setBuffer(value);
+      if (collabMode === "collab") {
+        // Remote Y.Text changes arrive through MonacoBinding's model edit and
+        // land here too. Neither direction may schedule a legacy PATCH.
+        scheduleCollabCompile();
+        return;
+      }
       setDirty(true);
       autosave.schedule();
     },
-    [autosave],
+    [autosave, collabMode, scheduleCollabCompile],
   );
 
   // Boot order (plan Task 14 Step 4): read storage → drop paths that are no
@@ -806,7 +921,7 @@ export function EditorClient({
   const paths = docs.map((d) => d.path);
   const tabDocs = tabs.open
     .map((path) => docs.find((d) => d.path === path))
-    .filter((d): d is DocumentSummary => Boolean(d));
+    .filter((d): d is DocumentRecord => Boolean(d));
 
   // Replace the editor's content without re-triggering autosave (used when a
   // document is loaded or a conflict is resolved).
@@ -824,10 +939,10 @@ export function EditorClient({
       window.history.replaceState(null, "", url);
       // A binary preview has no text buffer to flush; running autosave here
       // would target the preview's document id with the previous buffer.
-      if (activeDoc?.kind !== "img") await autosave.flush();
+      if (activeDoc?.kind !== "img") await flushLegacy();
       dispatch({ type: "open", path });
     },
-    [autosave, tabs.active, activeDoc?.kind],
+    [flushLegacy, tabs.active, activeDoc?.kind],
   );
 
   // --- Diff review (spec §7.4): one inline Monaco diff at a time. ---------
@@ -887,8 +1002,29 @@ export function EditorClient({
 
   const acceptPart = async (
     part: DiffPart,
-  ): Promise<{ ok: true } | { ok: false; error: string }> =>
-    acceptDiff(part, {
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    // AI hunks on the active room document go into Y.Text; a legacy PATCH
+    // there would 409 against the room marker (and could clobber merged text).
+    // Creates are a fresh document with no room yet, so they still use the API.
+    const collabHunks =
+      collabMode === "collab" &&
+      part.proposal.kind === "replace" &&
+      part.proposal.path === activePathRef.current;
+    if (
+      collabMode === "collab" &&
+      part.proposal.kind === "replace" &&
+      !collabHunks
+    ) {
+      // Only the active document has a mounted Y.Text. A second hook instance
+      // would fight the binding, and a legacy PATCH would 409 against the room
+      // marker — so ask the user to open the file instead of silently losing
+      // the proposal.
+      return {
+        ok: false,
+        error: "Open the file first before accepting changes in a shared project.",
+      };
+    }
+    return acceptDiff(part, {
       projectId: project.id,
       activePath: activePathRef.current,
       findDoc: (path) => docsRef.current.find((doc) => doc.path === path),
@@ -899,16 +1035,20 @@ export function EditorClient({
       baselineFor: () => baselineRef.current,
       openPath: openDocument,
       whenLoaded: whenPathLoaded,
-      applyHunks: (path, hunks) => editorRef.current?.applyHunks(path, hunks),
-      save: (documentId, content, baseUpdatedAt) =>
-        saveDocumentRequest(project.id, documentId, content, baseUpdatedAt),
+      applyHunks: (path, hunks) => {
+        if (collabHunks) collab.applyHunks(hunks);
+        else editorRef.current?.applyHunks(path, hunks);
+      },
+      save: collabHunks
+        ? // The Y.Text write above is the persistence; the server projects it
+          // into documents.content before the next compile/export.
+          async () => ({ updatedAt: baselineRef.current })
+        : (documentId, content, baseUpdatedAt) =>
+            saveDocumentRequest(project.id, documentId, content, baseUpdatedAt),
       create: async (path) => {
         const doc = await createDocumentRequest(project.id, path);
         setDocs((prev) =>
-          [
-            ...prev.filter((d) => d.path !== doc.path),
-            { id: doc.id, path: doc.path, kind: doc.kind, updatedAt: doc.updatedAt },
-          ].sort(byPath),
+          [...prev.filter((d) => d.path !== doc.path), doc].sort(byPath),
         );
         // Leave the buffer alone: the new file is opened explicitly (the row
         // click), which loads it from the server with the saved content.
@@ -932,11 +1072,16 @@ export function EditorClient({
         setDirty(false);
         setLoadedPath(path);
         setSaveNote(null);
+        // A room's Monaco model is already current via the Yjs binding;
+        // loadValue here would push the same text into Y.Text a second time.
         const editor = editorRef.current;
-        if (editor && editor.getValue() !== content) editor.loadValue(content);
+        if (!collabHunks && editor && editor.getValue() !== content) {
+          editor.loadValue(content);
+        }
         if (preferences.realtimeCompilation) void compile();
       },
     });
+  };
 
   const patchDecision = async (
     part: DiffPart,
@@ -997,7 +1142,14 @@ export function EditorClient({
             ...prev.filter(
               (doc) => !result.documents.some((added) => added.path === doc.path),
             ),
-            ...result.documents,
+            // Uploads come back as summaries. Until the RSC refresh supplies
+            // the full records, treat them as non-collaborative (a blob-backed
+            // .tex must never open a room). The load refresh corrects this.
+            ...result.documents.map((doc) => ({
+              ...doc,
+              content: null,
+              blobKey: "pending-upload",
+            })),
           ].sort(byPath),
         );
         afterMutation();
@@ -1131,7 +1283,7 @@ export function EditorClient({
             onNavigateToSelection={(range) =>
               editorRef.current?.revealRange(range.startLine, range.endLine)
             }
-            beforeSend={() => autosave.flush()}
+            beforeSend={() => flushLegacy()}
           />
       </div>
     </div>
@@ -1182,6 +1334,9 @@ export function EditorClient({
           onDeleteThread={deleteThread}
           onRegenerateThread={regenerateThread}
           user={user}
+          canInvite={canInvite}
+          onInvite={() => setShareOpen(true)}
+          participants={visibleParticipants}
         />
         {/* 1 px separator; drag to resize (240–480). */}
         <div
@@ -1246,7 +1401,15 @@ export function EditorClient({
               </DropdownMenu>
             }
             status={
-              saveNote ? (
+              collabMode === "collab" && collab.status !== "connected" ? (
+                <span
+                  role="status"
+                  data-testid="collab-status"
+                  className="flex-none text-xs text-[color:var(--fg-warning)]"
+                >
+                  {collab.status === "offline" ? "Offline" : "Reconnecting…"}
+                </span>
+              ) : saveNote ? (
                 <span
                   role="status"
                   aria-live="polite"
@@ -1268,6 +1431,7 @@ export function EditorClient({
         {view.code ? (
         <div
           data-testid="editor-area-placeholder"
+          data-mode={collabMode}
           className="relative min-h-0 flex-1 overflow-hidden bg-bg-code"
         >
           {preview ? (
@@ -1301,8 +1465,12 @@ export function EditorClient({
               preferences={preferences}
               // Nothing is editable until this document's content has been
               // loaded; typing into the empty placeholder would replace the
-              // real file with what was typed.
-              readOnly={activePath !== loadedPath}
+              // real file with what was typed. Room editors write through the
+              // Yjs binding; viewers stay read-only (the server enforces it
+              // on every update frame too).
+              readOnly={
+                activePath !== loadedPath || collabReadOnly
+              }
               onChange={onBufferChange}
               onCursorChange={onCursor}
               onSelectionChange={(range) => {
@@ -1526,7 +1694,10 @@ export function EditorClient({
 
       <ShareDialog
         open={shareOpen}
+        projectId={project.id}
         projectName={project.name}
+        canManage={canManage}
+        participants={visibleParticipants}
         onClose={() => setShareOpen(false)}
       />
 

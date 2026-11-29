@@ -27,6 +27,10 @@ branch builds with webpack and stubs BLAKE3 instead of using Turbopack.
   through short-lived signed URLs; the app stores only `u/<userId>/<kind>/…`
   keys. See [`compilation.md`](compilation.md) and
   [`image-chat-input.md`](image-chat-input.md).
+- Link-based sharing, realtime co-editing (Yjs over WebSockets) and the feedback
+  form ship with this deployment. They add **no new environment variables**:
+  the signed link cookie reuses `BETTER_AUTH_SECRET`, the room reuses Neon and
+  Upstash REST, and feedback is written to Neon. See §11.
 - **No** Docker socket, permanent worker, local persistent filesystem, or host
   cron. Hobby is **non-commercial/fair-use**, with 4.5 MB request bodies, 2 GB
   fixed memory (not configurable) and 300 s maximum function duration.
@@ -123,11 +127,22 @@ free tier. B2's first 10 GB is free with no card.
 `TEXLIVE_IMAGE`, `HEALTH_PORT`, `BACKUP_DEST_ROOT` and `SENTRY_INGEST_HOST`
 are VPS-only or unused here.
 
+**No variables were added for collaboration, sharing or feedback.** The
+`spektrum_link_access` cookie is HMAC-signed with the existing
+`BETTER_AUTH_SECRET` (rotating it invalidates outstanding link cookies), the
+WebSocket room reads/writes the same Neon `DATABASE_URL` and Upstash REST
+variables, and `/api/feedback` writes to Neon. Keep `BETTER_AUTH_URL` and
+`PUBLIC_URL` at the exact deployed origin so the browser sends the cookie on
+same-origin `wss://` upgrades.
+
 The CSP is built by `apps/web/src/lib/serverless-config.ts`: with no engine or
 storage origins set it is `'self'`-only; the engine variables add only the pinned CDN
 origin and `S3_ENDPOINT` adds its HTTPS origin to `connect-src`. `script-src`
 always includes `blob:` and `worker-src 'self' blob:` stays, as required by the
-Siglum worker. `vercel.json` also exposes an optional same-origin rewrite
+Siglum worker. `connect-src 'self'` already covers a same-origin WebSocket
+upgrade (`wss://<the-app-host>/api/realtime/...`); the realtime client derives
+`ws:`/`wss:` from `window.location.protocol`, so **no extra `wss:` CSP source is
+needed** on Vercel. `vercel.json` also exposes an optional same-origin rewrite
 `/engine/:path*` → `https://packages.siglum.org/:path*`; the pinned SDK currently
 uses the CDN directly, so the env values above are what make it work today.
 
@@ -154,6 +169,14 @@ pnpm --filter @spektrum/web admin:create-owner \
 `admin:create-owner` refuses to run twice while an owner exists. If an
 `apps/web/.env.local` is present, pass `DATABASE_URL` explicitly as above so
 that the stale local value cannot win.
+
+The collaboration/sharing migration **must** be included in that `pnpm db:migrate`
+run. `0005_strange_giant_man.sql` adds the `general_access`,
+`share_token_hash` and `share_token_encrypted` columns on `projects`, the
+`project_invites`, `yjs_snapshots`, `yjs_updates` and `feedback` tables, and the
+`general_access` / `invite_role` / `feedback_rating` enums. It was applied to the
+local test database during development, **not** to Neon — without it, sharing,
+rooms and feedback fail at runtime (there is no auto-migration on Vercel).
 
 Release order for a fresh project:
 
@@ -198,6 +221,19 @@ shell is needed.
 - [ ] With Google credentials configured, *Continue with Google* appears on
       both `/login` and `/signup`; a Google sign-up registers as a member
       only, and a fourth attempt from the same IP within 15 minutes is 429.
+- [ ] Open the same document in two browsers: both show presence avatars /
+      cursors and an edit in one appears in the other within a second (§11).
+- [ ] From the Share dialog, **Copy link** and open it in a signed-out browser:
+      it validates at `/share/<token>`, sets a `spektrum_link_access` cookie and
+      grants editor access without creating a `project_members` row.
+- [ ] Change a member to viewer: their live socket turns read-only on the next
+      15 s heartbeat, and a viewer cannot send a document update (closed 4403).
+- [ ] Rotate/revoke the share link: an already-open link-cookie socket is
+      closed on the next heartbeat and the old URL no longer grants access.
+- [ ] Submit feedback (*helpful* / *needs_work*) from the account menu; the
+      fourth submission from the same IP within an hour returns 429.
+- [ ] The browser console shows **no CSP violation** on WebSocket connect —
+      same-origin `wss://` is covered by `connect-src 'self'`.
 
 ## 6. Public signup and BYOK onboarding
 
@@ -285,10 +321,14 @@ repo; only `.env.example` and this document are committed.
   are capped at **4.5 MB** (the route's 8 MiB chat guard is unreachable on
   Vercel), memory is a fixed 2 GB, and functions (including SSE streams) are
   cut at **300 s**.
-- Upstash REST can `PUBLISH` but **cannot `SUBSCRIBE`**, so Redis-subscribe SSE
-  consumers do **not** work on Vercel. Chat SSE is streamed directly from the
-  gateway and is unaffected; the old server-side render SSE path does not exist
-  on this branch.
+- Upstash REST has no long-lived TCP `SUBSCRIBE`; the realtime bus uses its REST
+  **SSE** endpoint (`POST <rest-url>/subscribe/<channel>` with
+  `Accept: text/event-stream`) for cross-instance fan-out, and aborts the stream
+  on unsubscribe. This is covered by a mocked SSE stream in tests, but the **live
+  Upstash SSE spike was not run** (no REST credentials in this environment), so
+  per-instance connection limits remain documentation, not evidence. Chat SSE is
+  streamed directly from the gateway and is unaffected; the old server-side
+  render SSE path does not exist on this branch.
 - Node cold starts and Neon's scale-to-zero add latency after inactivity; B2
   and Upstash free quotas are finite.
 - Browser WASM is not full TeX Live: first load is large (~30 MB wasm plus
@@ -306,3 +346,120 @@ repo; only `.env.example` and this document are committed.
   feedback.
 - No admin promotion for public signups; no Docker, no worker, no local
   persistent filesystem, no host cron.
+- Realtime rooms have **no persistent server process**: every socket loads its
+  `Y.Doc` from Neon and cross-instance fan-out goes through Upstash REST SSE.
+  The `upgradeWebSocket` handler needs the Vercel runtime context, so the
+  lifecycle tests use a fake socket and a mocked `@vercel/functions`; a live
+  two-browser upgrade has not been smoke-tested here (§11).
+- A link-only visitor (no `project_members` row) can edit the shared document,
+  compile, view PDFs/logs and **download renders**; only export and project
+  settings require membership. A role downgrade is detected on the next 15 s
+  heartbeat: the socket closes with `4404` and the client refreshes the RSC
+  before re-enabling edits; a full revocation closes with `4403`.
+
+## 11. Collaboration, sharing and feedback on serverless
+
+The 2026-11-28 collaboration/sharing design promoted realtime co-editing and
+sharing from deferred to shipped. All of it reuses existing infrastructure —
+**no new environment variables** (§3).
+
+### Link-cookie access
+
+- `/share/[token]` validates the signed token server-side (10 redemptions /
+  15 min per IP), then sets **`spektrum_link_access`**: HMAC-signed with
+  `BETTER_AUTH_SECRET`, `HttpOnly`, `SameSite=Lax`, `Secure` in production,
+  `Path=/`, 7-day `Max-Age`. It creates **no** `project_members` row.
+- The cookie is verified per request by the web access layer and used as a cheap
+  presence check by the proxy. Rotating `shareTokenHash` (link rotate/revoke) or
+  `BETTER_AUTH_SECRET` invalidates outstanding cookies.
+- `general_access` on `projects` is `invited` (default) or `link`. In `link`
+  mode a holder of the cookie is a document **editor**; viewers are set by
+  email invite (`project_invites`, `invite_role` = `editor` | `viewer`).
+- `proxy.ts` lists `/share`, `/join`, `/api/realtime` and `/api/feedback` as
+  public paths (excluded from its matcher), so the cookie is set and the upgrade
+  reaches the route handler. For `/u/...` and `/api/projects/...`, the presence
+  of the link cookie passes the proxy's cheap pre-filter; signature, expiry,
+  role and ban state are re-checked by `resolvePrincipal` per request.
+
+### WebSocket room endpoint
+
+- URL: same-origin `/api/realtime/<projectId>?room=<projectId>:<documentId>`;
+  the client uses `wss:` on HTTPS and `ws:` on HTTP. It is covered by
+  `connect-src 'self'` — **no extra CSP source is needed**.
+- The GET route uses `@vercel/functions`' `upgradeWebSocket` (Node runtime,
+  `force-dynamic`) and speaks a y-websocket-compatible protocol hand-rolled
+  against `y-protocols` (sync 0, awareness 1, awareness-query 3).
+- The room must be an eligible inline text document (`blobKey === null` and a
+  text kind); blob-backed and binary `?room` values are rejected before upgrade.
+- Access is checked at connect (viewer minimum) and the role granted there is
+  re-checked on the **same 15 s heartbeat** that re-parses the stored raw cookie
+  header. Editor→viewer downgrade closes `4404` (the client refreshes its RSC
+  before typing again); full revocation and a viewer's update frame close
+  `4403`. Socket upgrades are capped at 30/min per trusted rightmost forwarded
+  hop, and guest update frames at 60/min per guest identity.
+- There is no room process: each socket owns a `Y.Doc` loaded from Neon, a bus
+  subscriber, and awareness state. Updates are appended to `yjs_updates`
+  **before** bus publish, so a publish failure never loses a row. A reconnect
+  step-2 from an editor carrying peer-unknown state takes the same durable path
+  as an update frame; viewer step-2 stays in memory only.
+
+### Room lifecycle and the projection barrier
+
+- Updates compact into `yjs_snapshots` at 200 pending rows, after a max 15 s
+  batch age, and on socket close.
+- `POST /api/projects/<projectId>/projections/flush` is an idempotent internal
+  barrier that compacts the room and projects merged text into
+  `documents.content`. The client calls it before compile/export/render commit;
+  export/all-export and duplicate use principal-aware variants so link-only
+  visitors get 404.
+- `/api/projects/<projectId>/render-artifacts/sign` is the project-scoped render
+  signing route used for link-guest uploads; viewers may sign a render because
+  keys are owner-scoped and signing does not mutate a document. Render commits
+  likewise require viewer, not editor, access.
+
+### Reconnect and 300 s ceiling
+
+- Vercel Hobby cuts functions at **300 s**; the room handler closes the socket
+  at that ceiling (`HOBBY_MAX_DURATION_MS = 300_000`) so the client can reconnect
+  and resync from Postgres. Status moves `connected → reconnecting → connected`
+  after the new sync completes; it stays `reconnecting` until then.
+
+### Quotas added by this feature
+
+| Budget | Limit |
+|---|---|
+| Link redemption / invite acceptance | 10 / 15 min per IP |
+| Invite creation | 10 / 15 min |
+| WebSocket connect | 30 / min per IP — **budget defined but not wired at the upgrade** (see §12) |
+| Feedback submit | 3 / hour per trusted IP (rightmost `x-forwarded-for` hop) |
+
+`POST /api/feedback` is public (anonymous allowed), accepts `helpful` /
+`needs_work` and an optional comment, and attributes the row to a session only
+when one is present.
+
+## 12. Deferred cleanups (non-blocking)
+
+The implementation ledger
+(`.superpowers/sdd/2026-11-28-collaboration-sharing/progress.md`) rolls up
+review minors that were deliberately left for a later cleanup. None block this
+deployment:
+
+- Access/sharing: share-invite budget value is doc-sourced; guest display
+  identity changes when a link cookie is reissued; banned anonymous visitors
+  cannot be revoked by userId; `errorResponse` maps `ForbiddenError("project")`
+  to 404 globally; guest PATCH on non-Yjs projects is intentionally allowed.
+- Rooms/realtime: the defined `wsConnect` budget (30/min) is **not** applied at
+  the upgrade; bus callback error isolation, duplicate local fan-out,
+  awareness-query replies, non-binary frames and the `@vercel/functions`
+  `maxPayload` option remain unverified; step2 is applied in memory without
+  persistence; SSE payloads avoid raw newlines via base64(JSON(...)).
+- Editor/client: cleanup destroys provider/binding but not the `Y.Doc`;
+  awareness fallback can be stale; compilation stays gated on the
+  `realtimeCompilation` preference; AI hunks on an unopened collab file are
+  rejected with an "open the file first" error.
+- Export/barrier: `flushProject` is O(N) and non-transactional; export-all can
+  call `listAccessibleProjects` twice under concurrent membership change;
+  render signing charges client-declared size (B2 maxBytes not re-verified).
+- Feedback: the IP fallback to `x-real-ip` could be spoofed outside Vercel;
+  the UI stays interactive while a submission is in flight; no comment length
+  cap.

@@ -78,6 +78,7 @@ export async function uploadRenderArtifacts(
     kind: "render",
     ext: "pdf",
     projectId,
+    signPath: `/api/projects/${projectId}/render-artifacts/sign`,
   });
   const synctexKey =
     outcome.synctex && outcome.synctex.byteLength > 0
@@ -87,6 +88,7 @@ export async function uploadRenderArtifacts(
           kind: "render",
           ext: "synctex",
           projectId,
+          signPath: `/api/projects/${projectId}/render-artifacts/sign`,
         })
       : null;
   return { pdfKey, synctexKey };
@@ -163,6 +165,14 @@ export async function runLocalCompile(
 ): Promise<void> {
   let revision = "";
   try {
+    // Projection barrier: flushProject is server-only, so ask the route to
+    // fold pending Yjs updates into documents.content before the server
+    // accepts a revision and before loadCompileFiles reads those documents.
+    const barrier = await fetch(`/api/projects/${projectId}/projections/flush`, {
+      method: "POST",
+    });
+    if (!barrier.ok) throw new Error(await readError(barrier));
+
     const accepted = await requestCompile(projectId, mainFile);
     revision = accepted.revision;
     emit({ event: "status", state: "queued", revision });

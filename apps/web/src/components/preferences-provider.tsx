@@ -51,9 +51,12 @@ const PreferencesContext = createContext<PreferencesContextValue | null>(null);
 export function PreferencesProvider({
   initial,
   children,
+  persist = true,
 }: {
   initial: Preferences;
   children: ReactNode;
+  /** Guests use shared defaults: no DB read happened and no PUT is allowed. */
+  persist?: boolean;
 }) {
   const [preferences, setPreferences] = useState<Preferences>(initial);
   const [status, setStatus] = useState<PreferenceStatus>("idle");
@@ -65,6 +68,7 @@ export function PreferencesProvider({
 
   const flush = useCallback(
     async (keepalive = false) => {
+      if (!persist) return;
       const body = pending.current;
       pending.current = null;
       if (!body) return;
@@ -83,7 +87,7 @@ export function PreferencesProvider({
         setStatus("error");
       }
     },
-    [],
+    [persist],
   );
 
   const setPreference = useCallback(
@@ -92,13 +96,13 @@ export function PreferencesProvider({
       latest.current = next;
       setPreferences(next);
       if (key === "interfaceTheme") applyTheme(value as ThemePreference);
-      pending.current = next;
+      if (persist) pending.current = next;
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => {
         void flush();
       }, DEBOUNCE_MS);
     },
-    [flush],
+    [flush, persist],
   );
 
   // Flush on pagehide so a tab close mid-debounce does not lose the edit.

@@ -7,11 +7,24 @@ vi.mock("@/lib/upload/client", () => ({
   uploadBytesToR2: vi.fn(async () => "u/u1/render/00000000-0000-4000-8000-000000000000.pdf"),
 }));
 
+vi.mock("@/lib/compile/wasm-engine", () => ({
+  compileInBrowser: vi.fn(async () => ({
+    ok: true,
+    pdf: new Uint8Array([37, 80, 68, 70]),
+    log: "ok",
+    synctex: null,
+    diagnostics: [],
+    stats: null,
+    durationMs: 4,
+  })),
+}));
+
 import { uploadBytesToR2 } from "@/lib/upload/client";
 import {
   commitLocalRender,
   loadCompileFiles,
   requestCompile,
+  runLocalCompile,
   uploadRenderArtifacts,
 } from "./compile-client";
 
@@ -198,6 +211,7 @@ describe("uploadRenderArtifacts", () => {
       kind: "render",
       ext: "pdf",
       projectId: "p1",
+      signPath: "/api/projects/p1/render-artifacts/sign",
     });
     expect(uploadBytesToR2).toHaveBeenNthCalledWith(2, {
       bytes: outcome.synctex,
@@ -205,6 +219,7 @@ describe("uploadRenderArtifacts", () => {
       kind: "render",
       ext: "synctex",
       projectId: "p1",
+      signPath: "/api/projects/p1/render-artifacts/sign",
     });
   });
 
@@ -213,6 +228,56 @@ describe("uploadRenderArtifacts", () => {
     const keys = await uploadRenderArtifacts("p1", { ...outcome, synctex: null });
     expect(keys.synctexKey).toBeNull();
     expect(uploadBytesToR2).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("runLocalCompile", () => {
+  it("awaits the projection barrier before requesting a compile", async () => {
+    const events: string[] = [];
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target === "/api/projects/p1/projections/flush") {
+        events.push("flush");
+        return new Response(JSON.stringify({ revision: "a".repeat(64) }), { status: 200 });
+      }
+      if (target === "/api/projects/p1/compile") {
+        events.push("compile");
+        return new Response(JSON.stringify({ revision: "a".repeat(64), cached: false }), { status: 202 });
+      }
+      if (target === "/api/projects/p1/tree") {
+        return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+      }
+      if (target === "/api/projects/p1/renders") {
+        return new Response(JSON.stringify({ revision: "a".repeat(64) }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch: ${target}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(uploadBytesToR2).mockResolvedValue("u/u1/render/a.pdf");
+    const emit = vi.fn();
+
+    await runLocalCompile("p1", "main.tex", emit);
+
+    expect(events.slice(0, 2)).toEqual(["flush", "compile"]);
+    expect(fetchMock.mock.calls[0]![0]).toBe("/api/projects/p1/projections/flush");
+    vi.unstubAllGlobals();
+  });
+
+  it("aborts when the barrier fails instead of compiling stale text", async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      if (String(url) === "/api/projects/p1/projections/flush") {
+        return new Response(JSON.stringify({ error: "forbidden" }), { status: 403 });
+      }
+      return new Response(null, { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const emit = vi.fn();
+
+    await runLocalCompile("p1", "main.tex", emit);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ event: "status", state: "error" }));
+    vi.unstubAllGlobals();
   });
 });
 

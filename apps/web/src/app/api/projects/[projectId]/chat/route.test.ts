@@ -222,6 +222,12 @@ beforeEach(() => {
 });
 
 describe("POST /chat", () => {
+  it("stays registered-only: a guest has no session and gets 401", async () => {
+    state.user = null;
+    const res = await POST(req({ message: "hello" }), ctx);
+    expect(res.status).toBe(401);
+  });
+
   it("rejects invalid selection ranges", async () => {
     for (const selection of [
       { path: "a.tex", startLine: -1, endLine: 2 },

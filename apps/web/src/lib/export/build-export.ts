@@ -8,7 +8,13 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "@spektrum/db";
 import { documents, projects } from "@spektrum/db/schema";
 import { getDocumentObject } from "@/lib/document-blob";
-import { listProjects } from "@/lib/projects";
+import {
+  getProject,
+  getProjectAccessible,
+  listAccessibleProjects,
+  type ProjectRow,
+} from "@/lib/projects";
+import type { Principal } from "@/lib/access";
 import { writeZip } from "@/lib/import/zip";
 
 export type ExportManifest = {
@@ -67,20 +73,18 @@ export function uniqueSegments(names: string[]): string[] {
   });
 }
 
+/**
+ * Read a project's documents by id only. Authorisation belongs to the caller:
+ * an owner-scoped wrapper or a principal-aware variant verifies access before
+ * reaching here, so a member's shared project is no longer silently skipped.
+ */
 async function readDocuments(
-  userId: string,
   projectId: string,
 ): Promise<{ projectName: string; docs: Array<{ path: string; data: Uint8Array }> } | null> {
   const rows = await db
     .select({ id: projects.id, name: projects.name })
     .from(projects)
-    .where(
-      and(
-        eq(projects.id, projectId),
-        eq(projects.ownerId, userId),
-        isNull(projects.deletedAt),
-      ),
-    )
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
     .limit(1);
   const project = rows[0];
   if (!project) return null;
@@ -112,12 +116,38 @@ function manifestFor(name: string, files: string[]): ExportManifest {
   return { name, exportedAt: new Date().toISOString(), files };
 }
 
+/** Owner-scoped wrapper kept for the AI/chat and legacy callers. */
 export async function buildProjectExport(
   userId: string,
   projectId: string,
   limits: ExportLimits = {},
 ): Promise<{ fileName: string; bytes: Uint8Array } | null> {
-  const found = await readDocuments(userId, projectId);
+  const project = await getProject(userId, projectId);
+  if (!project) return null;
+  return buildProjectExportForProject(projectId, limits);
+}
+
+/**
+ * Principal-aware export for a registered member. Guests are never allowed to
+ * export (the routes deny them before this call), and getProjectAccessible
+ * requires verified link claims for a guest anyway, so this returns null.
+ */
+export async function buildProjectExportForPrincipal(
+  principal: Principal,
+  projectId: string,
+  limits: ExportLimits = {},
+): Promise<{ fileName: string; bytes: Uint8Array } | null> {
+  if (principal.kind === "guest") return null;
+  const accessible = await getProjectAccessible(principal, projectId);
+  if (!accessible) return null;
+  return buildProjectExportForProject(projectId, limits);
+}
+
+async function buildProjectExportForProject(
+  projectId: string,
+  limits: ExportLimits,
+): Promise<{ fileName: string; bytes: Uint8Array } | null> {
+  const found = await readDocuments(projectId);
   if (!found) return null;
 
   const segment = safeSegment(found.projectName);
@@ -142,10 +172,14 @@ export async function buildProjectExport(
 }
 
 export async function buildAllExport(
-  userId: string,
+  principal: Principal,
   limits: ExportLimits = {},
+  /** Pre-listed projects from the barrier, so the list is read only once. */
+  projects?: ProjectRow[],
 ): Promise<{ fileName: string; bytes: Uint8Array }> {
-  const listed = await listProjects(userId);
+  // Owned *and* member projects are visible here; owner-only listProjects
+  // would silently drop shared projects from an "export everything" backup.
+  const listed = projects ?? (await listAccessibleProjects(principal));
   const files: ExportFile[] = [];
   // Project names are sanitised into directory segments, and two different
   // names can collapse onto one; a zip is keyed by path, so a collision would
@@ -153,7 +187,7 @@ export async function buildAllExport(
   const segments = uniqueSegments(listed.map((project) => project.name));
 
   for (const [index, project] of listed.entries()) {
-    const found = await readDocuments(userId, project.id);
+    const found = await readDocuments(project.id);
     if (!found) continue;
     const segment = segments[index] ?? safeSegment(found.projectName);
     for (const doc of found.docs) {

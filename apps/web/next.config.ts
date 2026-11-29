@@ -37,6 +37,13 @@ const base: NextConfig = {
         import.meta.dirname,
         "src/lib/compile/blake3-stub.js",
       ),
+      // y-monaco@0.1.6 imports this deep path, but monaco-editor@0.57's
+      // exports map adds a second `esm/vs/` prefix to it. Alias the request to
+      // the real file so MonacoBinding and the app share one Monaco API.
+      "monaco-editor/esm/vs/editor/editor.api.js": path.resolve(
+        import.meta.dirname,
+        "node_modules/monaco-editor/esm/vs/editor/editor.api.js",
+      ),
     };
     return config;
   },

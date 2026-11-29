@@ -12,6 +12,7 @@ import { pdfRenders } from "@spektrum/db/schema";
 import { getObject, StorageError } from "@spektrum/storage";
 import type { Diagnostic, ProjectStats } from "@spektrum/shared/compile";
 import { getProject } from "./projects";
+import type { ProjectAccess } from "./access";
 import { MAX_UPLOAD_BYTES } from "./upload/quotas";
 import { assertScopedKey } from "./upload/scoped-key";
 
@@ -43,7 +44,29 @@ export async function commitRender(
 ): Promise<{ revision: string }> {
   const project = await getProject(userId, projectId);
   if (!project) throw new CommitRenderError("not_found");
+  return persistRender(userId, projectId, body);
+}
 
+/**
+ * Stable principal-aware entry point. The access layer has already verified
+ * the role on this exact project; render artefacts are scoped to the project
+ * owner (Task 10's project-scoped signing route mints those keys), not to the
+ * link visitor's own id.
+ */
+export async function commitRenderForPrincipal(
+  access: ProjectAccess,
+  projectId: string,
+  body: CommitRenderBody,
+): Promise<{ revision: string }> {
+  if (access.project.id !== projectId) throw new CommitRenderError("not_found");
+  return persistRender(access.project.ownerId, projectId, body);
+}
+
+async function persistRender(
+  userId: string,
+  projectId: string,
+  body: CommitRenderBody,
+): Promise<{ revision: string }> {
   const keys = [body.pdfKey, body.synctexKey].filter(
     (key): key is string => key !== null,
   );

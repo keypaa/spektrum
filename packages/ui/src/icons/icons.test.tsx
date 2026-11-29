@@ -30,6 +30,7 @@ const STROKED = [
   "IconMail",
   "IconLogOut",
   "IconUser",
+  "IconUserPlus",
   "IconChevronLeft",
   "IconFolder",
   "IconFolderPlus",

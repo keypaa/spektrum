@@ -3,3 +3,5 @@ export const SHARED_PACKAGE = "@spektrum/shared" as const;
 
 export * from "./preferences";
 export * from "./compile";
+export * from "./link-access";
+export * from "./realtime-bus";

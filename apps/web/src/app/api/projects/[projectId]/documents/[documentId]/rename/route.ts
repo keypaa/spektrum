@@ -1,6 +1,11 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireUser } from "@/auth/session";
+import {
+  requireProjectAccess,
+  requireProjectSharingAccess,
+  resolvePrincipal,
+} from "@/lib/access";
 import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { errorResponse } from "@/auth/route-errors";
@@ -28,14 +33,21 @@ export async function POST(
   ctx: { params: Promise<{ projectId: string; documentId: string }> },
 ) {
   try {
-    const user = await requireUser();
     assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId, documentId } = await ctx.params;
     if (!isUuid(projectId) || !isUuid(documentId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "editor");
+    await requireProjectSharingAccess(principal, projectId);
     const body = renameSchema.parse(await req.json());
-    const document = await renameDocument(user.id, projectId, documentId, body.path);
+    const document = await renameDocument(
+      access.project.ownerId,
+      projectId,
+      documentId,
+      body.path,
+    );
     return NextResponse.json({ document });
   } catch (e) {
     if (e instanceof ProjectNotFoundError) {

@@ -11,7 +11,7 @@
 
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@spektrum/db";
-import { documents, projects } from "@spektrum/db/schema";
+import { documents, projects, yjsSnapshots } from "@spektrum/db/schema";
 import { revisionHash } from "@spektrum/shared/revision";
 import {
   DocumentPathError,
@@ -83,6 +83,19 @@ export class StaleDocumentError extends Error {
   }
 }
 
+/**
+ * A legacy save reached a document that is backed by a Yjs room. The room is
+ * now authoritative for that text: accepting the save would clobber edits the
+ * barrier has not projected yet. Callers map this to 409 and tell the client to
+ * reload from the room.
+ */
+export class YjsRoomError extends Error {
+  constructor() {
+    super("yjs_room");
+    this.name = "YjsRoomError";
+  }
+}
+
 /** Thrown when the project is missing, deleted, or owned by someone else. */
 export class ProjectNotFoundError extends Error {
   constructor() {
@@ -135,6 +148,103 @@ async function requireProject(
   if (!rows[0]) throw new ProjectNotFoundError();
 }
 
+/** Project-only active check, used once the access layer has authorised it. */
+async function requireProjectById(projectId: string): Promise<void> {
+  const rows = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
+    .limit(1);
+  if (!rows[0]) throw new ProjectNotFoundError();
+}
+
+async function isOwnedProject(ownerId: string, projectId: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(projectFilter(ownerId, projectId))
+    .limit(1);
+  return Boolean(rows[0]);
+}
+
+/** Tree for an already-authorised project, independent of the visitor's role. */
+export async function listTreeForProject(
+  projectId: string,
+): Promise<DocumentSummary[]> {
+  await requireProjectById(projectId);
+  const rows = await db
+    .select(summaryColumns)
+    .from(documents)
+    .where(eq(documents.projectId, projectId))
+    .orderBy(asc(documents.path));
+  return rows.map(toSummary);
+}
+
+/** Full records (content and blobKey) for the editor's initial document set. */
+export async function listDocumentRecords(
+  projectId: string,
+): Promise<DocumentRecord[]> {
+  await requireProjectById(projectId);
+  const rows = await db
+    .select({
+      ...summaryColumns,
+      content: documents.content,
+      blobKey: documents.blobKey,
+    })
+    .from(documents)
+    .where(eq(documents.projectId, projectId))
+    .orderBy(asc(documents.path));
+  return rows.map((row) => ({
+    ...toSummary(row),
+    content: row.content,
+    blobKey: row.blobKey,
+  }));
+}
+
+export async function getDocumentByPathForProject(
+  projectId: string,
+  path: string,
+): Promise<DocumentRecord | null> {
+  const normalised = normalizeDocumentPath(path);
+  const rows = await db
+    .select({
+      ...summaryColumns,
+      content: documents.content,
+      blobKey: documents.blobKey,
+    })
+    .from(documents)
+    .where(
+      and(
+        eq(documents.projectId, projectId),
+        inArray(documents.path, unicodeVariants(normalised)),
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  return row
+    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
+    : null;
+}
+
+export async function getDocumentByIdForProject(
+  projectId: string,
+  id: string,
+): Promise<DocumentRecord | null> {
+  const rows = await db
+    .select({
+      ...summaryColumns,
+      content: documents.content,
+      blobKey: documents.blobKey,
+    })
+    .from(documents)
+    .where(and(eq(documents.projectId, projectId), eq(documents.id, id)))
+    .limit(1);
+  const row = rows[0];
+  return row
+    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
+    : null;
+}
+
 /** Map an extension to the `document_kind` enum value. */
 export function kindForPath(path: string): DocumentKind {
   const dot = path.lastIndexOf(".");
@@ -183,13 +293,7 @@ export async function listTree(
   projectId: string,
 ): Promise<DocumentSummary[]> {
   await requireProject(ownerId, projectId);
-  const rows = await db
-    .select(summaryColumns)
-    .from(documents)
-    .innerJoin(projects, eq(documents.projectId, projects.id))
-    .where(projectFilter(ownerId, projectId))
-    .orderBy(asc(documents.path));
-  return rows.map(toSummary);
+  return listTreeForProject(projectId);
 }
 
 export async function getDocumentByPath(
@@ -197,26 +301,8 @@ export async function getDocumentByPath(
   projectId: string,
   path: string,
 ): Promise<DocumentRecord | null> {
-  const normalised = normalizeDocumentPath(path);
-  const rows = await db
-    .select({
-      ...summaryColumns,
-      content: documents.content,
-      blobKey: documents.blobKey,
-    })
-    .from(documents)
-    .innerJoin(projects, eq(documents.projectId, projects.id))
-    .where(
-      and(
-        projectFilter(ownerId, projectId),
-        inArray(documents.path, unicodeVariants(normalised)),
-      ),
-    )
-    .limit(1);
-  const row = rows[0];
-  return row
-    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
-    : null;
+  if (!(await isOwnedProject(ownerId, projectId))) return null;
+  return getDocumentByPathForProject(projectId, path);
 }
 
 export async function getDocumentById(
@@ -224,22 +310,8 @@ export async function getDocumentById(
   projectId: string,
   id: string,
 ): Promise<DocumentRecord | null> {
-  const rows = await db
-    .select({
-      ...summaryColumns,
-      content: documents.content,
-      blobKey: documents.blobKey,
-    })
-    .from(documents)
-    .innerJoin(projects, eq(documents.projectId, projects.id))
-    .where(
-      and(projectFilter(ownerId, projectId), eq(documents.id, id)),
-    )
-    .limit(1);
-  const row = rows[0];
-  return row
-    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
-    : null;
+  if (!(await isOwnedProject(ownerId, projectId))) return null;
+  return getDocumentByIdForProject(projectId, id);
 }
 
 async function pathExists(
@@ -321,6 +393,47 @@ export async function saveDocument(
   content: string,
   baseUpdatedAt: string,
 ): Promise<{ documentId: string; updatedAt: string; revisionHash: string }> {
+  return saveDocumentImpl(
+    ownerId,
+    projectId,
+    documentId,
+    content,
+    baseUpdatedAt,
+    false,
+  );
+}
+
+/**
+ * Legacy editor save. In addition to the optimistic baseline, the UPDATE
+ * refuses to touch a document that has a Yjs room marker. The marker is checked
+ * inside the same statement as the write: a separate check-then-write would let
+ * a room be created between the check and the update, clobbering its text.
+ */
+export async function saveDocumentLegacy(
+  ownerId: string,
+  projectId: string,
+  documentId: string,
+  content: string,
+  baseUpdatedAt: string,
+): Promise<{ documentId: string; updatedAt: string; revisionHash: string }> {
+  return saveDocumentImpl(
+    ownerId,
+    projectId,
+    documentId,
+    content,
+    baseUpdatedAt,
+    true,
+  );
+}
+
+async function saveDocumentImpl(
+  ownerId: string,
+  projectId: string,
+  documentId: string,
+  content: string,
+  baseUpdatedAt: string,
+  rejectYjsRoom: boolean,
+): Promise<{ documentId: string; updatedAt: string; revisionHash: string }> {
   const base = new Date(baseUpdatedAt);
   if (Number.isNaN(base.getTime())) {
     throw new Error("invalid baseUpdatedAt");
@@ -343,11 +456,34 @@ export async function saveDocument(
             and ${projects.deletedAt} is null
         )`,
         sql`date_trunc('milliseconds', ${documents.updatedAt}) = ${base.toISOString()}::timestamptz`,
+        rejectYjsRoom
+          ? sql`not exists (
+              select 1 from ${yjsSnapshots}
+              where ${yjsSnapshots.projectId} = ${documents.projectId}
+                and ${yjsSnapshots.documentId} = ${documents.id}
+            )`
+          : undefined,
       ),
     )
     .returning({ updatedAt: documents.updatedAt });
 
   if (!updated[0]) {
+    if (rejectYjsRoom) {
+      // Only a room marker can explain a zero-row update for a document that
+      // is otherwise ours and at the right baseline. Report that distinctly
+      // from a stale save so the route can tell the client to re-sync.
+      const [marker] = await db
+        .select({ documentId: yjsSnapshots.documentId })
+        .from(yjsSnapshots)
+        .where(
+          and(
+            eq(yjsSnapshots.projectId, projectId),
+            eq(yjsSnapshots.documentId, documentId),
+          ),
+        )
+        .limit(1);
+      if (marker) throw new YjsRoomError();
+    }
     // Either the baseline is stale or the document is not ours. Re-read under
     // the ownership filter to tell them apart and to hand back the current row.
     const current = await getDocumentById(ownerId, projectId, documentId);
@@ -362,6 +498,28 @@ export async function saveDocument(
     updatedAt: updated[0].updatedAt.toISOString(),
     revisionHash: hash,
   };
+}
+
+/**
+ * Authoritative projection of a Yjs room's merged text into the column that
+ * compile/export/duplicate read. There is deliberately no optimistic baseline:
+ * the room state is the source of truth, so the projection always wins.
+ */
+export async function projectDocumentContent(
+  projectId: string,
+  documentId: string,
+  content: string,
+): Promise<void> {
+  const updated = await db
+    .update(documents)
+    .set({ content, updatedAt: new Date() })
+    .where(and(eq(documents.id, documentId), eq(documents.projectId, projectId)))
+    .returning({ id: documents.id });
+  if (!updated[0]) return;
+  await db
+    .update(projects)
+    .set({ updatedAt: new Date() })
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)));
 }
 
 export async function renameDocument(

@@ -1,6 +1,11 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireUser } from "@/auth/session";
+import {
+  requireProjectAccess,
+  requireProjectSharingAccess,
+  resolvePrincipal,
+} from "@/lib/access";
 import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { errorResponse } from "@/auth/route-errors";
@@ -12,9 +17,10 @@ import {
   ProjectNotFoundError,
   StaleDocumentError,
   deleteDocument,
-  getDocumentById,
+  getDocumentByIdForProject,
   listRevisionDocuments,
-  saveDocument,
+  saveDocumentLegacy,
+  YjsRoomError,
 } from "@/lib/documents";
 
 // PATCH  /api/projects/:projectId/documents/:documentId
@@ -36,15 +42,16 @@ function isUuid(value: string): boolean {
 
 export async function PATCH(req: NextRequest, ctx: Ctx) {
   try {
-    const user = await requireUser();
     assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId, documentId } = await ctx.params;
     if (!isUuid(projectId) || !isUuid(documentId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "editor");
     const body = saveSchema.parse(await req.json());
-    const result = await saveDocument(
-      user.id,
+    const result = await saveDocumentLegacy(
+      access.project.ownerId,
       projectId,
       documentId,
       body.content,
@@ -53,6 +60,14 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     return NextResponse.json(result);
   } catch (e) {
     const { projectId, documentId } = await ctx.params;
+    if (e instanceof YjsRoomError) {
+      // A room owns this text now; the legacy buffer must reload through the
+      // collaboration path instead of overwriting an unprojected edit.
+      return NextResponse.json(
+        { error: "conflict", message: "document is backed by a live room" },
+        { status: 409 },
+      );
+    }
     if (e instanceof StaleDocumentError) {
       // §11.0: the losing tab is told over SSE; it reloads and keeps its cursor.
       const revision = revisionHash(await listRevisionDocuments(projectId));
@@ -80,19 +95,23 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   }
 }
 
-export async function DELETE(_req: NextRequest, ctx: Ctx) {
+export async function DELETE(req: NextRequest, ctx: Ctx) {
   try {
-    const user = await requireUser();
-    assertSameOrigin(_req, loadWebEnv().authUrl);
+    assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId, documentId } = await ctx.params;
     if (!isUuid(projectId) || !isUuid(documentId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const existing = await getDocumentById(user.id, projectId, documentId);
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "editor");
+    // File deletion stays owner/member-only: a viewer or a link holder never
+    // gets here even when the link resolves to an editor role.
+    await requireProjectSharingAccess(principal, projectId);
+    const existing = await getDocumentByIdForProject(projectId, documentId);
     if (!existing) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    await deleteDocument(user.id, projectId, documentId);
+    await deleteDocument(access.project.ownerId, projectId, documentId);
     return new NextResponse(null, { status: 204 });
   } catch (e) {
     if (e instanceof ProjectNotFoundError) {

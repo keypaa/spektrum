@@ -1,0 +1,99 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
+
+const PROJECT_ID = "00000000-0000-4000-8000-000000000000";
+const DOC_ID = "11111111-1111-4111-8111-111111111111";
+
+const state = vi.hoisted(() => ({
+  principal: null as null | { kind: "user"; id: string; role: string } | { kind: "guest"; id: string; projectId: string; displayName: string; colour: string },
+  role: "editor" as string,
+  member: true,
+  denied: false,
+  needed: [] as string[],
+  sharingChecks: 0,
+  calls: [] as Array<Record<string, unknown>>,
+}));
+
+const guest = () => ({ kind: "guest" as const, id: "guest-abc", projectId: PROJECT_ID, displayName: "Guest ABCD", colour: "#e0567b" });
+const _member = () => ({ kind: "user" as const, id: "u1", role: "member" });
+
+vi.mock("@/auth/session", async (io) => {
+  const actual = await io<typeof import("@/auth/session")>();
+  return { ...actual, requireUser: vi.fn(async () => { throw new actual.UnauthorizedError(); }) };
+});
+
+vi.mock("@/lib/access", async () => {
+  const RANK: Record<string, number> = { owner: 3, editor: 2, viewer: 1 };
+  const { UnauthorizedError, ForbiddenError } = await import("@/auth/session");
+  return {
+    resolvePrincipal: async () => state.principal,
+    requireProjectAccess: async (_p: unknown, projectId: string, needed: string) => {
+      state.needed.push(needed);
+      if (!state.principal) throw new UnauthorizedError();
+      if ((RANK[state.role] ?? 0) < (RANK[needed] ?? 0)) throw new ForbiddenError("project_access");
+      return { principal: state.principal, project: { id: projectId, ownerId: "owner-1" }, role: state.role };
+    },
+    requireProjectSharingAccess: async (_p: unknown, projectId: string) => {
+      state.sharingChecks += 1;
+      const p = state.principal;
+      if (!p || p.kind === "guest" || !state.member) throw new ForbiddenError("sharing");
+      return { principal: p, project: { id: projectId, ownerId: "owner-1" }, role: state.role };
+    },
+    isGuestPrincipal: (p: { kind: string }) => p.kind === "guest",
+  };
+});
+
+
+vi.mock("@/lib/documents", () => ({
+  ProjectNotFoundError: class ProjectNotFoundError extends Error {},
+  listTreeForProject: vi.fn(async (projectId: string) => {
+    state.calls.push({ fn: "listTreeForProject", projectId });
+    return [{ id: DOC_ID, path: "main.tex", kind: "tex", updatedAt: "2026-01-01T00:00:00Z" }];
+  }),
+}));
+
+import { GET } from "./route";
+import { listTreeForProject } from "@/lib/documents";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.principal = guest();
+  state.role = "editor";
+  state.member = true;
+  state.denied = false;
+  state.needed = [];
+  state.sharingChecks = 0;
+  state.calls = [];
+});
+
+const req = (url: string, method = "GET", body?: unknown) =>
+  new Request(url, {
+    method,
+    headers: { origin: "http://localhost:3000", "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  }) as never;
+const ctxProject = (projectId = PROJECT_ID) => ({ params: Promise.resolve({ projectId }) }) as never;
+const _ctxDoc = (projectId = PROJECT_ID, documentId = DOC_ID) =>
+  ({ params: Promise.resolve({ projectId, documentId }) }) as never;
+
+describe("GET /api/projects/:id/tree", () => {
+  it("lets a guest read the tree at viewer level", async () => {
+    state.role = "viewer";
+    const res = await GET(req("http://localhost:3000/api/projects/" + PROJECT_ID + "/tree"), ctxProject());
+    expect(res.status).toBe(200);
+    expect((await res.json()).documents[0].path).toBe("main.tex");
+    expect(state.needed).toEqual(["viewer"]);
+    expect(listTreeForProject).toHaveBeenCalledWith(PROJECT_ID);
+  });
+
+  it("401 without a principal and 403 when denied", async () => {
+    state.principal = null;
+    expect((await GET(req("http://localhost:3000/tree"), ctxProject())).status).toBe(401);
+    state.principal = guest();
+    state.role = "none";
+    expect((await GET(req("http://localhost:3000/tree"), ctxProject())).status).toBe(403);
+    expect(listTreeForProject).not.toHaveBeenCalled();
+  });
+});

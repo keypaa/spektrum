@@ -6,9 +6,11 @@ import { BUDGETS, consume, getRedis } from "@spektrum/shared/rate-limit";
 import { revisionHash } from "@spektrum/shared/revision";
 import {
   getDocumentByPath,
+  getDocumentByPathForProject,
   listRevisionDocuments,
 } from "./documents";
 import { getProject } from "./projects";
+import type { ProjectAccess } from "./access";
 
 export type CompileRequestResult =
   | { kind: "enqueued"; revision: string }
@@ -32,6 +34,53 @@ export async function enqueueProjectCompile(
   const main = await getDocumentByPath(user.id, projectId, mainFile);
   if (!main) return { kind: "not_found" };
 
+  return enqueueProjectCompileForProject(user.id, projectId, mainFile, options);
+}
+
+/**
+ * Principal-aware variant: the access layer has already authorised this
+ * visitor, so only the project and its main file are checked. Budget keys use
+ * the visitor id, not the owner id.
+ */
+export async function enqueueProjectCompileForProject(
+  principalId: string,
+  projectId: string,
+  mainFile: string,
+  options: { force?: boolean } = {},
+): Promise<CompileRequestResult> {
+  return enqueueForProject(projectId, mainFile, principalId, options);
+}
+
+/**
+ * The route-facing variant for members and link guests. `access` is the
+ * already-verified ProjectAccess, so there is no owner-scoped getProject call.
+ * Guests are budgeted under their own id (or the forwarded IP hop when an
+ * anonymous guest has no stable id) — never under the project owner.
+ */
+export async function enqueueProjectCompileForPrincipal(
+  access: ProjectAccess,
+  mainFile: string,
+  options: { force?: boolean; ipHop?: string | undefined } = {},
+): Promise<CompileRequestResult> {
+  const principal = access.principal;
+  // Guest ids already carry the `guest-` prefix; anonymous guests fall back
+  // to the client hop behind the proxy, never to the project owner's id.
+  const identity =
+    principal.kind === "guest"
+      ? principal.id || `ip-${options.ipHop ?? "unknown"}`
+      : principal.id;
+  return enqueueForProject(access.project.id, mainFile, identity, options);
+}
+
+async function enqueueForProject(
+  projectId: string,
+  mainFile: string,
+  identity: string,
+  options: { force?: boolean } = {},
+): Promise<CompileRequestResult> {
+  const main = await getDocumentByPathForProject(projectId, mainFile);
+  if (!main) return { kind: "not_found" };
+
   const revision = revisionHash(await listRevisionDocuments(projectId));
 
   const [cached] = await db
@@ -46,11 +95,11 @@ export async function enqueueProjectCompile(
     );
   if (cached && !options.force) return { kind: "cached", revision };
 
-  const hourly = await consume(`compileHourly:${user.id}`, BUDGETS.compileHourly);
+  const hourly = await consume(`compileHourly:${identity}`, BUDGETS.compileHourly);
   if (!hourly.allowed) {
     return { kind: "rate_limited", retryAfterMs: hourly.retryAfterMs };
   }
-  const limit = await consume(`compile:${user.id}`, BUDGETS.compile);
+  const limit = await consume(`compile:${identity}`, BUDGETS.compile);
   if (!limit.allowed) {
     return { kind: "rate_limited", retryAfterMs: limit.retryAfterMs };
   }

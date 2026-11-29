@@ -70,6 +70,15 @@ it either (`https://esm.sh/@siglum/engine@0.2.2?bundle` returns 500 with
 4. **Keep the Vercel copy-script guard.** `copy-pdf-worker.mjs --server` skips
    the standalone-only server chunk target when `VERCEL=1`, because Vercel
    builds its own function output.
+5. **Alias Monaco's deep import for y-monaco** (added with realtime
+   collaboration, 2026-11-28). `y-monaco@0.1.6` imports
+   `monaco-editor/esm/vs/editor/editor.api.js`, but `monaco-editor@0.57`'s
+   `exports` map adds a second `esm/vs/` prefix to that path. `next.config.ts`
+   aliases the request to the real file so `MonacoBinding` and the editor share
+   **one** Monaco API; without it the binding and the app load two different
+   Monaco module instances and remote cursors/edits silently do nothing. This
+   is a webpack `resolve.alias` only — Turbopack is still unusable for the
+   BLAKE3/WASM reason above.
 
 ## Alternatives that were rejected
 
@@ -84,9 +93,15 @@ it either (`https://esm.sh/@siglum/engine@0.2.2?bundle` returns 500 with
 ## Result
 
 - `VERCEL=1 pnpm --filter @spektrum/web build` completes in ~21 s (was 46 min
-  on Vercel / 2h13m locally).
+  on Vercel / 2h13m locally). The 2026-11-29 verification run of
+  `pnpm --filter @spektrum/web build` (without `VERCEL=1`, so the standalone
+  copy step also runs) compiled in **23.6 s** and exited 0.
 - Live deployment: https://spektrum-olive.vercel.app
-- `pnpm test`: 1,096 passed / 8 skipped; `pnpm typecheck` and `pnpm lint` clean.
+- `pnpm test` (verified 2026-11-29): **215 files passed / 4 skipped (219);
+  1,328 tests passed / 10 skipped (1,338)**, 137.47 s. `pnpm typecheck`,
+  `pnpm lint` and `git diff --check` clean. The numbers here are the measured
+  baseline of that run, not a fixed target — earlier runs recorded smaller
+  totals as tests were added.
 
 ## Runtime CSP (the other half of "Initializing…")
 
@@ -149,6 +164,10 @@ separate performance change.
   stub. If Siglum changes its import path, add the new specifier.
 - Check `@siglum/engine` is still pinned to `0.2.2`. On upgrade, re-run the Task
   1 probe and confirm whether the BLAKE3 import was fixed upstream.
+- Check the `monaco-editor/esm/vs/editor/editor.api.js` alias still resolves to
+  the real file. If `monaco-editor` or `y-monaco` is upgraded, re-check the
+  exports map: a second Monaco instance shows up as collaboration that appears
+  connected but never applies remote edits or cursors.
 - A runtime symptom of the stub is a one-time console warning from the SDK;
   compilation still works via the DJB2 fallback. Slightly slower hashing on
   large documents is expected.

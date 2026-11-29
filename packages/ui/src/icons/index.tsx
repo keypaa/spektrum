@@ -310,6 +310,18 @@ export function IconUser({ size, className, ...rest }: IconProps) {
     </svg>
   );
 }
+
+/** Person with a plus — the editor's circular Invite control. */
+export function IconUserPlus({ size, className, ...rest }: IconProps) {
+  return (
+    <svg {...base({ size, className, ...rest })}>
+      <circle cx="6" cy="5.5" r="2.5" />
+      <path d="M1.5 13.5c0-2.2 2-3.7 4.5-3.7.9 0 1.7.2 2.4.5" />
+      <path d="M11.5 8v6M8.5 11h6" />
+    </svg>
+  );
+}
+
 export function IconChevronLeft({ size, className, ...rest }: IconProps) {
   return (
     <svg {...base({ size, className, ...rest })}>

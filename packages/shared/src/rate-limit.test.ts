@@ -16,6 +16,16 @@ describe("BUDGETS (spec §10.5)", () => {
     expect(BUDGETS.signup).toEqual({ limit: 3, windowMs: 15 * 60_000 });
     expect(BUDGETS.storageDay).toEqual({ limit: 1, windowMs: 24 * 60 * 60_000 });
   });
+
+  // Collaboration/sharing abuse controls (design §5): link redemption,
+  // invitations, WebSocket upgrades, feedback and guest update bursts.
+  it("pins the sharing and realtime budgets", () => {
+    expect(BUDGETS.linkRedeem).toEqual({ limit: 10, windowMs: 15 * 60_000 });
+    expect(BUDGETS.shareInvite).toEqual({ limit: 10, windowMs: 15 * 60_000 });
+    expect(BUDGETS.wsConnect).toEqual({ limit: 30, windowMs: 60_000 });
+    expect(BUDGETS.feedbackSubmit).toEqual({ limit: 3, windowMs: 60 * 60_000 });
+    expect(BUDGETS.guestUpdates).toEqual({ limit: 60, windowMs: 60_000 });
+  });
 });
 
 describe("consume", () => {

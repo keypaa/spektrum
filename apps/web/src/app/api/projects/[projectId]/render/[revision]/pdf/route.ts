@@ -1,7 +1,8 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import { requireUser } from "@/auth/session";
+import { requireProjectAccess, resolvePrincipal } from "@/lib/access";
 import { errorResponse } from "@/auth/route-errors";
-import { getRender } from "@/lib/render-store";
+import { getRenderForProject } from "@/lib/render-store";
 import { getObject, getObjectRange } from "@spektrum/storage";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,12 +13,13 @@ export async function GET(
   ctx: { params: Promise<{ projectId: string; revision: string }> },
 ) {
   try {
-    const user = await requireUser();
     const { projectId, revision } = await ctx.params;
     if (!UUID_RE.test(projectId) || !REVISION_RE.test(revision)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const found = await getRender(user.id, projectId, revision);
+    const principal = await resolvePrincipal(await headers());
+    await requireProjectAccess(principal, projectId, "viewer");
+    const found = await getRenderForProject(projectId, revision);
     if (!found) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
@@ -25,17 +27,10 @@ export async function GET(
     const range = req.headers.get("range");
     if (range) {
       const match = /^bytes=(\d+)-(\d+)$/.exec(range);
-      if (!match) {
-        return new Response(null, { status: 416 });
-      }
+      if (!match) return new Response(null, { status: 416 });
       const start = Number(match[1]);
       const end = Number(match[2]);
-      const { body, size } = await getObjectRange(
-        "pdf",
-        found.pdfKey,
-        start,
-        end,
-      );
+      const { body, size } = await getObjectRange("pdf", found.pdfKey, start, end);
       return new Response(body, {
         status: 206,
         headers: {
