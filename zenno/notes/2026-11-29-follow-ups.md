@@ -1,0 +1,94 @@
+# Follow-ups after the collaboration/sharing release (2026-11-29)
+
+Deployed to `https://spektrum-olive.vercel.app` from `free-serverless-deploy`
+at merge commit `a750ddf`. `main` untouched. Migration `0005_strange_giant_man`
+applied to Neon. These items are deliberately deferred.
+
+## A. Residual code minors from the final review
+
+1. **Realtime room eligibility checked before authentication.** In
+   `apps/web/src/app/api/realtime/[projectId]/route.ts` the GET handler validates
+   `?room=<documentId>` eligibility before `resolvePrincipal` /
+   `requireProjectAccess`. Someone who knows a `(projectId, documentId)` pair can
+   distinguish an ineligible document (400) from an eligible-but-forbidden one
+   (401/403) — a small unauthenticated existence/kind oracle. Fix: move the
+   eligibility check after the access check.
+2. **`flushProject` is O(N) round-trips and not fully transactional.** In
+   `apps/web/src/lib/yjs-store.ts` it loops per document (flush marker SELECT +
+   roomText + re-read), and the projection write + `projects.updated_at` bump in
+   `projectDocumentContent` are two statements. Low impact because the revision
+   hash is content-based; a concurrent barrier can double-bump `updated_at`. Fix:
+   batch marker lookups with `inArray`, compare against the final re-read, and
+   wrap projection + touch in one transaction.
+3. **Known timing flake in `editor-client.test.tsx`.** The test
+   `never pushes fetched DB content into Monaco while loading a room document`
+   failed once on a merged-tree full run and passed on focused and subsequent
+   full runs. Stabilise it (avoid the timing dependency) when convenient.
+4. **Smaller polish items fixed in the final wave** are already done; nothing
+   further needed there.
+
+A full ledger of every ruling and deferred minor from the build lives in the
+SDD workspace (gitignored scratch) at
+`.superpowers/sdd/2026-11-28-collaboration-sharing/progress.md` in the
+`collab-sharing` worktree. Capture anything still relevant into this file before
+that worktree is removed.
+
+## B. Live checks still to do (need real credentials / two browsers)
+
+1. **Two-browser collaboration smoke test** — open the same project as owner and
+   invited editor in two browsers; type simultaneously, confirm merged text,
+   remote cursors with names/colours, and presence avatars. This is the only
+   coverage missing for the real `MonacoBinding` (unit tests use a faithful fake
+   because jsdom cannot host Monaco).
+2. **Real Vercel WebSocket upgrade** — confirm `/api/realtime/<projectId>` upgrades
+   on the hosted function, that the 300 s Hobby duration close happens, and that
+   the client reconnects and resyncs (reconnect step-2 durability is unit-tested
+   but only simulated at Vercel).
+3. **Upstash REST SSE fan-out** — the live spike was credential-gated and skipped;
+   run `POST <rest-url>/subscribe/<channel>` with `Accept: text/event-stream`
+   against real credentials and record observed connection/command limits. The
+   documented limits (~500K commands/month, 256 MB) are not measurements.
+4. **CSP `wss:` confirmation** — same-origin `wss:` is expected to be covered by
+   `connect-src 'self'`. Confirm in the browser console; if a violation appears,
+   add `wss://spektrum-olive.vercel.app` to `next.config.ts`.
+5. **`/projections/flush` abuse check** — it is an idempotent internal RPC with no
+   same-origin guard; confirm it cannot be usefully abused from a public origin.
+6. **Role downgrade live check** — demote an editor to viewer while their socket is
+   open; confirm the 4404 close triggers `router.refresh()` and the editor becomes
+   read-only without dropping keystrokes.
+7. **Registered link visitor end-to-end** — open a share link while signed in as a
+   non-member; confirm the editor loads (fixed in the final wave) and that a
+   rotated/turned-off link falls back to the normal session rather than signing
+   the user out.
+
+## C. New ideas the owner raised (not yet designed or planned)
+
+1. **Ctrl+K inline AI assistant in the editor** (Prism screenshot: an inline
+   "Press ctrl K to ask AI" affordance at the cursor plus a menu with
+   Proofread / Comment / Move to file / Edit with AI). Needs its own brainstorming
+   + design before implementation; likely builds on the composer/AI tool layer.
+2. **LaTeX completion helper** (Prism screenshot: Monaco suggest widget with
+   `\paragraph{}`, `\parallel`, `\parbox`, snippet `TM_SELECTED_TEXT`, "Show More
+   (Ctrl+Space)"). Explore Monaco completion providers and the existing language
+   registration in `apps/web/src/editor/languages`.
+3. **Loading screens / skeletons.** No explicit loading UI was built. Check the
+   editor RSC page, dashboard, PDF pane and info panel for `loading.tsx` /
+   suspense boundaries and add skeletons where a real wait is visible. Verify
+   against Next.js 16 docs before changing conventions.
+4. **Shared files visibility.** Confirm (and test) that a file uploaded to a
+   shared project is visible to invited members and link visitors. The document
+   and download routes are project-scoped with `viewer` access, so it should work;
+   add an explicit integration test and a two-browser check.
+5. **Email invite for a person with no account.** Project invites extend
+   `hasValidInvite` for signup, and `/join/[token]` requires a session and a
+   matching email. Confirm the end-to-end path: invited person signs up with the
+   bound email, lands on `/join/[token]`, becomes a member. Document the flow in
+   the Share dialog helper text and test it; consider what happens if they sign up
+   with a *different* email than the invite.
+6. **Pasted images must not become project documents.** Prism adds pasted chat
+   images to the uploaded documents; we deliberately store chat attachments in a
+   separate chat-image scope. Verify with an integration test that pasting an
+   image into the composer creates a chat attachment only, never a document row,
+   and does not show up in the file list or compile inputs.
+7. **Ctrl+K and completion overlap.** Both new editor affordances touch Monaco
+   keybindings/completions; design them together to avoid keybinding conflicts.
