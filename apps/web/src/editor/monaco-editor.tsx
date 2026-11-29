@@ -31,6 +31,10 @@ export interface MonacoEditorHandle {
   revealLine(line: number): void;
   /** Reveal and select a whole 1-based, inclusive line range. */
   revealRange(startLine: number, endLine: number): void;
+  /** Reveal and select several ranges at once (PDF back-sync). Monaco keeps
+   * only the last selection from repeated setSelection calls, so all ranges
+   * must be installed in a single setSelections call. */
+  revealRanges(ranges: Array<{ startLine: number; endLine: number }>): void;
   getEditor(): editor.IStandaloneCodeEditor | null;
 }
 
@@ -360,6 +364,23 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
             endLineNumber: endLine,
             endColumn: 1,
           });
+        },
+        revealRanges: (ranges) => {
+          const editor = editorRef.current;
+          if (!editor || ranges.length === 0) return;
+          editor.revealLineInCenter(ranges[0]!.startLine);
+          editor.setSelections(
+            ranges.map(({ startLine, endLine }) => ({
+              startLineNumber: startLine,
+              startColumn: 1,
+              endLineNumber: endLine,
+              endColumn: 1,
+              selectionStartLineNumber: startLine,
+              selectionStartColumn: 1,
+              positionLineNumber: endLine,
+              positionColumn: 1,
+            })),
+          );
         },
         getEditor: () => editorRef.current,
       }),

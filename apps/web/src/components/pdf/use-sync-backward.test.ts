@@ -111,3 +111,64 @@ describe("annotateSyncMap", () => {
     expect(map.backward[0]!.anchors[0]!.text).toBeUndefined();
   });
 });
+
+
+describe("linesForPdfSelection — geometry first", () => {
+  const map = mapWithText();
+
+  it("maps a selection by its page-relative y even when no text matches", () => {
+    expect(
+      linesForPdfSelection(map, 1, "unrelated prose", { y: 0.4, height: 0.01 }),
+    ).toEqual([{ path: "main.tex", line: 12 }]);
+  });
+
+  it("maps every anchor inside a multi-line selection span", () => {
+    const ranges = linesForPdfSelection(map, 1, "rendered prose", {
+      y: 0.4,
+      height: 0.7,
+    });
+    expect(ranges).toEqual([
+      { path: "main.tex", line: 5 },
+      { path: "main.tex", line: 12 },
+      { path: "main.tex", line: 20 },
+    ]);
+  });
+
+  it("falls back to the nearest anchor when a tiny selection lies between anchors", () => {
+    expect(
+      linesForPdfSelection(map, 1, "", { y: 0.6, height: 0.01 }),
+    ).toEqual([{ path: "main.tex", line: 20 }]);
+  });
+
+  it("uses geometry even when anchors have no attached source text", () => {
+    const bare: SyncTexMap = {
+      forward: {},
+      backward: [
+        { page: 1, anchors: [{ y: 0.25, path: "main.tex", line: 8 }] },
+      ],
+    };
+    expect(
+      linesForPdfSelection(bare, 1, "", { y: 0.26, height: 0.01 }),
+    ).toEqual([{ path: "main.tex", line: 8 }]);
+  });
+
+  it("returns [] for geometry on a page outside the map", () => {
+    expect(
+      linesForPdfSelection(map, 9, "anything", { y: 0.4, height: 0.01 }),
+    ).toEqual([]);
+  });
+});
+
+describe("linesForPdfSelection — text fallback guards", () => {
+  it("ignores a too-short selection that would match everywhere", () => {
+    expect(linesForPdfSelection(mapWithText(), 1, "a")).toEqual([]);
+    expect(linesForPdfSelection(mapWithText(), 1, "on")).toEqual([]);
+  });
+
+  it("matches only on word boundaries, not inside a word", () => {
+    expect(linesForPdfSelection(mapWithText(), 1, "tro")).toEqual([]);
+    expect(linesForPdfSelection(mapWithText(), 1, "Hello")).toEqual([
+      { path: "main.tex", line: 12 },
+    ]);
+  });
+});

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { TextLayer } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { loadPdfDocument } from "./use-pdf-document";
+import type { PdfSelectionGeometry } from "./use-sync-backward";
 
 export interface PdfViewerHandle {
   scrollTo(page: number, xFraction: number, yFraction: number): void;
@@ -65,6 +66,110 @@ export function fitPercent(containerWidth: number, pageWidth: number): number | 
   return Math.floor((available / pageWidth) * 100);
 }
 
+export interface PdfPageSelection {
+  page: number;
+  text: string;
+  geometry?: PdfSelectionGeometry | undefined;
+}
+
+function selectionRects(range: Range): DOMRect[] {
+  const getter = (
+    range as Range & { getClientRects?: () => DOMRectList }
+  ).getClientRects;
+  if (typeof getter !== "function") return [];
+  return Array.from(getter.call(range) as unknown as DOMRect[]);
+}
+
+/**
+ * Attribute the current DOM selection to every page it actually crosses.
+ * Rect intersection handles real browsers; jsdom (no layout) falls back to
+ * text nodes intersected by each Range. Selections anchored outside the host
+ * are ignored so a chat selection followed by a PDF click is never published.
+ */
+export function pdfSelectionsFromDom(
+  host: HTMLElement,
+  pageEls: ReadonlyMap<number, HTMLDivElement>,
+  fallbackPage: number | null,
+): PdfPageSelection[] {
+  const selection = window.getSelection();
+  if (!selection) return [];
+  const inside = (node: Node | null): boolean => !!node && host.contains(node);
+  if (
+    selection.rangeCount > 0 &&
+    !inside(selection.anchorNode) &&
+    !inside(selection.focusNode)
+  ) {
+    return [];
+  }
+
+  const textByPage = new Map<number, string[]>();
+  for (let i = 0; i < selection.rangeCount; i += 1) {
+    const range = selection.getRangeAt(i);
+    const root = range.commonAncestorContainer;
+    const nodes: Text[] = [];
+    if (root.nodeType === Node.TEXT_NODE) nodes.push(root as Text);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode())) nodes.push(node as Text);
+    for (const textNode of nodes) {
+      if (!range.intersectsNode(textNode)) continue;
+      const pageEl = textNode.parentElement?.closest<HTMLElement>("[data-page]");
+      if (!pageEl || !host.contains(pageEl)) continue;
+      const page = Number(pageEl.dataset.page);
+      if (!Number.isFinite(page)) continue;
+      textByPage.set(page, [
+        ...(textByPage.get(page) ?? []),
+        textNode.textContent ?? "",
+      ]);
+    }
+  }
+
+  const rectsByPage = new Map<number, DOMRect[]>();
+  for (let i = 0; i < selection.rangeCount; i += 1) {
+    for (const rect of selectionRects(selection.getRangeAt(i))) {
+      if (rect.width === 0 && rect.height === 0) continue;
+      for (const [page, element] of pageEls) {
+        const bounds = element.getBoundingClientRect();
+        if (
+          rect.bottom > bounds.top &&
+          rect.top < bounds.bottom &&
+          rect.right > bounds.left &&
+          rect.left < bounds.right
+        ) {
+          rectsByPage.set(page, [...(rectsByPage.get(page) ?? []), rect]);
+        }
+      }
+    }
+  }
+  for (const page of rectsByPage.keys()) {
+    if (!textByPage.has(page)) textByPage.set(page, []);
+  }
+
+  const found: PdfPageSelection[] = [];
+  for (const [page, parts] of [...textByPage].sort((a, b) => a[0] - b[0])) {
+    const rects = rectsByPage.get(page) ?? [];
+    let geometry: PdfSelectionGeometry | undefined;
+    const element = pageEls.get(page);
+    if (rects.length > 0 && element) {
+      const bounds = element.getBoundingClientRect();
+      const top = Math.min(...rects.map((rect) => rect.top));
+      const bottom = Math.max(...rects.map((rect) => rect.bottom));
+      if (bounds.height > 0) {
+        geometry = {
+          y: ((top + bottom) / 2 - bounds.top) / bounds.height,
+          height: (bottom - top) / bounds.height,
+        };
+      }
+    }
+    found.push({ page, text: parts.join(" ").trim(), geometry });
+  }
+  if (found.length === 0 && fallbackPage != null) {
+    // A click that collapses the selection clears stale highlights.
+    return [{ page: fallbackPage, text: "" }];
+  }
+  return found;
+}
+
 interface PdfViewerProps {
   pdfUrl: string | null;
   revision: string;
@@ -75,8 +180,12 @@ interface PdfViewerProps {
   onPageDoubleClick?: (page: number, x: number, y: number) => void;
   searchQuery?: string;
   pageRef?: React.MutableRefObject<PdfViewerHandle | null>;
-  /** A text-layer drag selection (empty text clears the highlight). */
-  onTextSelect?: (page: number, text: string) => void;
+  /** One publication per intersecting page; empty text clears the highlight. */
+  onTextSelect?: (
+    page: number,
+    text: string,
+    geometry?: PdfSelectionGeometry,
+  ) => void;
 }
 
 function PageCanvas({
@@ -339,6 +448,32 @@ export function PdfViewer({
       ref={hostRef}
       data-testid="pdf-viewport"
       className="relative h-full overflow-auto bg-bg-preview p-2"
+      onMouseUp={
+        onTextSelect
+          ? (event) => {
+              const host = hostRef.current;
+              if (!host) return;
+              const pageEl = (event.target as HTMLElement).closest?.(
+                "[data-page]",
+              );
+              const page = pageEl
+                ? Number((pageEl as HTMLElement).dataset.page)
+                : null;
+              const found = pdfSelectionsFromDom(
+                host,
+                pageEls.current,
+                page != null && Number.isFinite(page) ? page : null,
+              );
+              for (const selection of found) {
+                onTextSelect(
+                  selection.page,
+                  selection.text,
+                  selection.geometry,
+                );
+              }
+            }
+          : undefined
+      }
     >
       {Array.from({ length: numPages }, (_, index) => index + 1).map((page) => (
         <div
@@ -361,14 +496,6 @@ export function PdfViewer({
                     (event.clientX - rect.left) / rect.width,
                     (event.clientY - rect.top) / rect.height,
                   );
-                }
-              : undefined
-          }
-          onMouseUp={
-            onTextSelect
-              ? () => {
-                  const text = window.getSelection()?.toString().trim() ?? "";
-                  onTextSelect(page, text);
                 }
               : undefined
           }
