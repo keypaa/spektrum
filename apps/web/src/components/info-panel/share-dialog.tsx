@@ -7,9 +7,11 @@
 // back to the plain in-project URL.
 import { useCallback, useEffect, useState } from "react";
 import { IconClose, IconLink } from "@spektrum/ui/icons";
+import { AccessMenu } from "./access-menu";
 
-type MemberRole = "owner" | "editor" | "viewer";
-type InviteRole = "editor" | "viewer";
+export type AccessRole = "editor" | "viewer";
+type MemberRole = "owner" | AccessRole;
+type InviteRole = AccessRole;
 type GeneralAccess = "invited" | "link";
 
 type Person = { userId: string; name: string; email: string; role: MemberRole };
@@ -43,10 +45,6 @@ export interface ShareDialogProps {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function roleLabel(role: MemberRole | InviteRole): string {
-  return role === "owner" ? "Owner" : role === "editor" ? "Editor" : "Viewer";
-}
-
 export function ShareDialog({
   open,
   projectId,
@@ -62,6 +60,7 @@ export function ShareDialog({
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [inviteLinks, setInviteLinks] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!open) return;
@@ -121,7 +120,7 @@ export function ShareDialog({
         body: JSON.stringify({ email: email.trim(), role: "editor" as InviteRole }),
       });
       if (!response.ok) throw new Error("Could not send the invitation.");
-      const body = (await response.json()) as { invite: Invite };
+      const body = (await response.json()) as { invite: Invite; url: string };
       setState((prev) =>
         prev
           ? {
@@ -133,8 +132,9 @@ export function ShareDialog({
             }
           : prev,
       );
+      setInviteLinks((prev) => ({ ...prev, [body.invite.id]: body.url }));
       setEmail("");
-      setNotice(`Invitation sent to ${body.invite.email}`);
+      setNotice(`Invitation sent to ${body.invite.email}. Copy the invite link below and send it to them.`);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Could not send the invitation.");
     } finally {
@@ -170,6 +170,126 @@ export function ShareDialog({
     },
     [manager, projectId],
   );
+
+  const setPersonRole = useCallback(
+    async (userId: string, role: AccessRole) => {
+      setBusy(true);
+      try {
+        const response = await fetch(
+          `/api/projects/${projectId}/collaborators/${encodeURIComponent(userId)}`,
+          {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ role }),
+          },
+        );
+        if (!response.ok) throw new Error("Could not change access.");
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                people: prev.people.map((p) => (p.userId === userId ? { ...p, role } : p)),
+              }
+            : prev,
+        );
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : "Could not change access.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [projectId],
+  );
+
+  const removePerson = useCallback(
+    async (userId: string) => {
+      setBusy(true);
+      try {
+        const response = await fetch(
+          `/api/projects/${projectId}/collaborators/${encodeURIComponent(userId)}`,
+          { method: "DELETE" },
+        );
+        if (!response.ok) throw new Error("Could not remove the person.");
+        setState((prev) =>
+          prev ? { ...prev, people: prev.people.filter((p) => p.userId !== userId) } : prev,
+        );
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : "Could not remove the person.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [projectId],
+  );
+
+  const setInviteRole = useCallback(
+    async (inviteId: string, role: AccessRole) => {
+      setBusy(true);
+      try {
+        const response = await fetch(
+          `/api/projects/${projectId}/invites/${encodeURIComponent(inviteId)}`,
+          {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ role }),
+          },
+        );
+        if (!response.ok) throw new Error("Could not change the invitation.");
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                invites: prev.invites.map((i) => (i.id === inviteId ? { ...i, role } : i)),
+              }
+            : prev,
+        );
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : "Could not change the invitation.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [projectId],
+  );
+
+  const removeInvite = useCallback(
+    async (inviteId: string) => {
+      setBusy(true);
+      try {
+        const response = await fetch(
+          `/api/projects/${projectId}/invites/${encodeURIComponent(inviteId)}`,
+          { method: "DELETE" },
+        );
+        if (!response.ok) throw new Error("Could not remove the invitation.");
+        setState((prev) =>
+          prev ? { ...prev, invites: prev.invites.filter((i) => i.id !== inviteId) } : prev,
+        );
+        setInviteLinks((prev) => {
+          const next = { ...prev };
+          delete next[inviteId];
+          return next;
+        });
+      } catch (e) {
+        setNotice(e instanceof Error ? e.message : "Could not remove the invitation.");
+      } finally {
+        setBusy(false);
+      }
+    },
+    [projectId],
+  );
+
+  const copyInviteLink = useCallback(async (path: string) => {
+    try {
+      if (!navigator.clipboard) throw new Error("clipboard unavailable");
+      const origin = typeof window === "undefined" ? "" : window.location.origin;
+      await navigator.clipboard.writeText(`${origin}${path}`);
+      setCopyFailed(false);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      setCopyFailed(true);
+    }
+  }, []);
 
   const copyLink = useCallback(async () => {
     // Only the owner ever receives a decrypted `/share/<token>` link. Every
@@ -272,7 +392,17 @@ export function ShareDialog({
                 {person.name.charAt(0).toUpperCase()}
               </span>
               <span className="min-w-0 flex-1 truncate">{person.email}</span>
-              <span className="text-xs text-fg-tertiary">{roleLabel(person.role)}</span>
+              {person.role === "owner" ? (
+                <span className="text-xs text-fg-tertiary">Owner</span>
+              ) : (
+                <AccessMenu
+                  role={person.role}
+                  label={`Manage access for ${person.email}`}
+                  disabled={!manager || busy}
+                  onRole={(role) => void setPersonRole(person.userId, role)}
+                  onRemove={() => void removePerson(person.userId)}
+                />
+              )}
             </div>
           ))}
           {(state?.invites ?? []).map((invite) => (
@@ -281,7 +411,23 @@ export function ShareDialog({
                 @
               </span>
               <span className="min-w-0 flex-1 truncate">{invite.email}</span>
-              <span className="text-xs text-fg-tertiary">{roleLabel(invite.role)}</span>
+              {inviteLinks[invite.id] ? (
+                <button
+                  type="button"
+                  aria-label={`Copy invite link for ${invite.email}`}
+                  onClick={() => void copyInviteLink(inviteLinks[invite.id]!)}
+                  className="text-xs text-text-editor-primary underline underline-offset-2"
+                >
+                  Copy invite link
+                </button>
+              ) : null}
+              <AccessMenu
+                role={invite.role}
+                label={`Manage invitation for ${invite.email}`}
+                disabled={!manager || busy}
+                onRole={(role) => void setInviteRole(invite.id, role)}
+                onRemove={() => void removeInvite(invite.id)}
+              />
               <span className="text-xs text-fg-tertiary">Pending</span>
             </div>
           ))}
