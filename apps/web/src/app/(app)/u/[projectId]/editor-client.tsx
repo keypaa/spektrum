@@ -103,6 +103,15 @@ import {
 } from "@spektrum/ui/icons";
 import { FileDropOverlay } from "@/components/upload/file-drop-overlay";
 import { parseOutline } from "@/lib/outline";
+import {
+  setActiveLatexCompletionProject,
+  setLatexCompletionDocuments,
+} from "@/editor/latex-completions";
+import {
+  FormulaPreview,
+  mathAtCursor,
+  offsetAt,
+} from "@/components/editor/formula-preview";
 
 // Monaco is browser-only; the dynamic import (ssr: false) must come from this
 // client component, not the RSC page.
@@ -271,6 +280,15 @@ export function EditorClient({
   loadedPathRef.current = loadedPath;
   const docsRef = useRef(docs);
   docsRef.current = docs;
+  // Completions read the current project's labels/macros from a stable
+  // module-level source (the Monaco provider outlives individual mounts).
+  useEffect(() => {
+    setActiveLatexCompletionProject(project.id);
+    setLatexCompletionDocuments(
+      project.id,
+      docs.map((doc) => ({ path: doc.path, content: doc.content ?? null })),
+    );
+  }, [docs, project.id]);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -738,7 +756,55 @@ export function EditorClient({
     [revealPdfLine],
   );
 
-
+  // Floating formula preview: recompute after a short debounce on cursor
+  // moves. A reconnecting room is still rebinding Y.Text into Monaco, so a
+  // formula read mid-rebind would be stale and must not be shown.
+  const [formula, setFormula] = useState<{
+    source: string;
+    displayMode: boolean;
+  } | null>(null);
+  const [formulaDismissed, setFormulaDismissed] = useState(false);
+  const formulaTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onFormulaCursor = useCallback(
+    (position: { lineNumber: number; column: number }) => {
+      setFormulaDismissed(false);
+      if (formulaTimer.current) clearTimeout(formulaTimer.current);
+      if (collabMode === "collab" && collab.status !== "connected") {
+        setFormula(null);
+        return;
+      }
+      // Programmatic swaps (a Yjs rebind or a document load) move the caret
+      // with no user intent; never open a card for the previous file's math.
+      if (activePathRef.current !== loadedPathRef.current) return;
+      formulaTimer.current = setTimeout(() => {
+        // A remote Y.Text edit can land during the debounce without a cursor
+        // event; read the live value (and recompute the offset) at fire time.
+        const text = editorRef.current?.getValue() ?? bufferRef.current;
+        const math = mathAtCursor(
+          text,
+          offsetAt(text, position.lineNumber, position.column),
+        );
+        setFormula(
+          math
+            ? { source: math.source, displayMode: math.displayMode }
+            : null,
+        );
+      }, 120);
+    },
+    [collabMode, collab.status],
+  );
+  useEffect(
+    () => () => {
+      if (formulaTimer.current) clearTimeout(formulaTimer.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    // A timer scheduled for the previous document must not repaint its math.
+    if (formulaTimer.current) clearTimeout(formulaTimer.current);
+    setFormula(null);
+    setFormulaDismissed(false);
+  }, [activePath]);
 
   const [latestDiagnostics, setLatestDiagnostics] = useState<Diagnostic[]>(
     liveRender?.diagnostics ?? [],
@@ -1708,6 +1774,7 @@ export function EditorClient({
               }
               onChange={onBufferChange}
               onCursorChange={onCursor}
+              onCursorPosition={onFormulaCursor}
               onSelectionChange={(range) => {
                 // An empty selection is just a cursor click: keep the chip.
                 if (range && activePath) {
@@ -1717,6 +1784,15 @@ export function EditorClient({
               onContextMenu={(point) => setContextMenu(point)}
               onInlineMenuAnchor={setInlineAnchorNode}
             />
+          ) : null}
+          {formula && !formulaDismissed && !preview ? (
+            <div className="absolute right-3 top-3 z-20 max-w-[80%]">
+              <FormulaPreview
+                source={formula.source}
+                displayMode={formula.displayMode}
+                onClose={() => setFormulaDismissed(true)}
+              />
+            </div>
           ) : null}
           {inlineAnchorNode && selection && aiEnabled && !preview
             ? createPortal(
