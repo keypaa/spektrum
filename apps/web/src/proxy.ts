@@ -19,6 +19,7 @@ const PUBLIC_PATHS = [
   "/join",
   "/api/realtime",
   "/api/feedback",
+  "/api/share/redeem",
   "/_next",
   "/fonts",
   "/favicon.ico",
@@ -67,6 +68,6 @@ export default function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!api/auth|api/health|api/metrics|api/realtime|api/feedback|login|signup|invite|share|join|_next|fonts|favicon.ico|icon|icon.svg).*)",
+    "/((?!api/auth|api/health|api/metrics|api/realtime|api/feedback|api/share/redeem|login|signup|invite|share|join|_next|fonts|favicon.ico|icon|icon.svg).*)",
   ],
 };
