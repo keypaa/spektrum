@@ -167,7 +167,7 @@ export interface EditorClientProps {
   canManage?: boolean;
   /** Owner/member principal may see the Invite button (decision 23). */
   canInvite?: boolean;
-  /** Optional presence placeholder; live awareness overrides it in a room. */
+  /** @deprecated Presence is awareness-only; this RSC placeholder is ignored. */
   participants?: Array<{ name: string; colour: string }>;
   /** Project is link-shared or has at least one member row (RSC-computed). */
   collabEnabled: boolean;
@@ -192,7 +192,6 @@ export function EditorClient({
   user,
   canManage = false,
   canInvite = false,
-  participants = [],
   collabEnabled,
   role,
   readOnly,
@@ -377,10 +376,11 @@ export function EditorClient({
       router.refresh();
     },
   });
-  // Real awareness presence replaces the RSC placeholder when a room is live.
+  // "Here now" is live presence only. Falling back to the RSC participant list
+  // would show invited people who are not on the page whenever awareness is
+  // empty (e.g. before the first sync frame or during a reconnect).
   const liveParticipants = useAwarenessParticipants(collab.awareness);
-  const visibleParticipants =
-    liveParticipants.length > 0 ? liveParticipants : participants;
+  const visibleParticipants = liveParticipants;
   // Binary documents have no editor buffer: PDFs go to the canvas viewer and
   // images to an <img>, instead of Monaco showing an empty document.
   const preview =
