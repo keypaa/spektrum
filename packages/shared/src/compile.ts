@@ -45,6 +45,10 @@ export const syncTexMapSchema = z.object({
           y: z.number(),
           path: z.string(),
           line: z.number(),
+          // Source line text, attached by the web client from the project
+          // documents before a PDF text selection is resolved. Optional: the
+          // worker's map stays text-free, so older renders keep working.
+          text: z.string().optional(),
         }),
       ),
     }),

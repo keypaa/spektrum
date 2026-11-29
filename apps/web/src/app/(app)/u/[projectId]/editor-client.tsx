@@ -94,6 +94,8 @@ import {
 import { fetchSyncTex } from "@/lib/synctex-client";
 import { nearestForward } from "@/components/pdf/use-sync-scroll";
 import { nearestAnchor } from "@/components/pdf/use-sync-jump";
+import { usePdfBackSync } from "@/components/pdf/use-pdf-back-sync";
+import { setPdfTextSelection } from "@/components/pdf/pdf-selection-store";
 import type { Diagnostic, ProjectStats, SyncTexMap } from "@spektrum/shared";
 import {
   IconArrowRight,
@@ -700,7 +702,13 @@ export function EditorClient({
   const [lastOk, setLastOk] = useState(
     initialRender?.lastOkRevision ?? "",
   );
-  const [syncMap, setSyncMap] = useState<SyncTexMap | null>(null);
+  const [syncSnapshot, setSyncSnapshot] = useState<{
+    map: SyncTexMap;
+    documents: Array<{ path: string; content: string | null }>;
+  } | null>(null);
+  // Text fallback annotations are captured with the map, not read from the
+  // live buffer later, so they always describe the map's own revision.
+  const syncMap = syncSnapshot?.map ?? null;
   const cursorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -718,7 +726,19 @@ export function EditorClient({
     if (!mapRevision) return;
     let cancelled = false;
     void fetchSyncTex(project.id, mapRevision).then((map) => {
-      if (!cancelled) setSyncMap(map);
+      if (!cancelled) {
+        setSyncSnapshot(
+          map
+            ? {
+                map,
+                documents: docsRef.current.map((doc) => ({
+                  path: doc.path,
+                  content: doc.content,
+                })),
+              }
+            : null,
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -1068,6 +1088,26 @@ export function EditorClient({
     },
     [flushLegacy, tabs.active, activeDoc?.kind],
   );
+
+  // PDF text selection → source highlight (Plan 3). Geometry from the text
+  // layer is resolved against the backward SyncTeX map; every mapped range is
+  // installed in Monaco in one setSelections call.
+  usePdfBackSync({
+    storeKey: project.id,
+    map: syncMap,
+    documents: () => syncSnapshot?.documents ?? [],
+    onRanges: (ranges) => {
+      const paths = [...new Set(ranges.map((range) => range.path))];
+      for (const path of paths) {
+        const selections = ranges
+          .filter((range) => range.path === path)
+          .map((range) => ({ startLine: range.line, endLine: range.line + 1 }));
+        const reveal = () => editorRef.current?.revealRanges(selections);
+        if (path === activePathRef.current) reveal();
+        else void openDocument(path).then(reveal);
+      }
+    },
+  });
 
   // --- Diff review (spec §7.4): one inline Monaco diff at a time. ---------
   const [diffStale, setDiffStale] = useState(false);
@@ -1987,6 +2027,12 @@ export function EditorClient({
                 onNumPages={setNumPages}
                 onPageChange={setPage}
                 onPageDoubleClick={onPdfDoubleClick}
+                onTextSelect={(page, text, geometry) =>
+                  setPdfTextSelection(
+                    project.id,
+                    text ? { page, text, geometry } : null,
+                  )
+                }
                 pageRef={pdfPageRef}
               />
             </div>

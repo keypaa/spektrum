@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
     updateOptions: ReturnType<typeof vi.fn>;
     revealLineInCenter: ReturnType<typeof vi.fn>;
     setSelection: ReturnType<typeof vi.fn>;
+    setSelections: ReturnType<typeof vi.fn>;
     addContentWidget: ReturnType<typeof vi.fn>;
     removeContentWidget: ReturnType<typeof vi.fn>;
     layoutContentWidget: ReturnType<typeof vi.fn>;
@@ -46,6 +47,7 @@ vi.mock("@/editor/monaco-environment", () => {
     removeContentWidget: vi.fn(),
     layoutContentWidget: vi.fn(),
     setSelection: vi.fn(),
+    setSelections: vi.fn(),
     pushUndoStop: vi.fn(),
     focus: vi.fn(),
     dispose: vi.fn(),
@@ -159,6 +161,32 @@ describe("MonacoEditor selection", () => {
       state.cursorHandler!({ position: { lineNumber: 4, column: 12 } });
     });
     expect(onCursorPosition).toHaveBeenCalledWith({ lineNumber: 4, column: 12 });
+  });
+
+  it("applies every PDF back-sync range in a single setSelections call", () => {
+    const ref = createRef<MonacoEditorHandle>();
+    render(<MonacoEditor {...props} ref={ref} />);
+    ref.current!.revealRanges([
+      { startLine: 3, endLine: 4 },
+      { startLine: 7, endLine: 8 },
+    ]);
+    expect(state.editor!.revealLineInCenter).toHaveBeenCalledWith(3);
+    expect(state.editor!.setSelections).toHaveBeenCalledWith([
+      expect.objectContaining({
+        startLineNumber: 3,
+        endLineNumber: 4,
+        selectionStartLineNumber: 3,
+        positionLineNumber: 4,
+      }),
+      expect.objectContaining({
+        startLineNumber: 7,
+        endLineNumber: 8,
+        selectionStartLineNumber: 7,
+        positionLineNumber: 8,
+      }),
+    ]);
+    // revealRange is a convenience wrapper, not the multi-range path.
+    expect(state.editor!.setSelection).not.toHaveBeenCalled();
   });
 
   it("reveals and selects a whole line range", () => {

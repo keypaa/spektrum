@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
   cursorPositionHandler: null as null | ((position: { lineNumber: number; column: number }) => void),
   monacoProps: null as Record<string, unknown> | null,
   revealRange: vi.fn(),
+  revealRanges: vi.fn(),
   composerProps: null as Record<string, unknown> | null,
   flush: vi.fn(async () => undefined),
   schedule: vi.fn(),
@@ -58,6 +59,13 @@ const chat = vi.hoisted(() => ({
   loadThread: vi.fn(async () => undefined),
   stop: vi.fn(),
   rerun: vi.fn(),
+}));
+
+// The SyncTeX map is fetched over HTTP; feed a controlled map into the shell so
+// PDF text selection can be resolved to source lines without a render server.
+const synctex = vi.hoisted(() => ({ map: null as import("@spektrum/shared/compile").SyncTexMap | null }));
+vi.mock("@/lib/synctex-client", () => ({
+  fetchSyncTex: vi.fn(async () => synctex.map),
 }));
 
 // The editor now drives local compilation through a hook; keep its state
@@ -107,6 +115,7 @@ vi.mock("next/dynamic", () => ({
       state.monacoProps = props;
       useImperativeHandle(ref, () => ({
         revealRange: state.revealRange,
+        revealRanges: state.revealRanges,
         getValue: () => String(state.monacoProps?.value ?? ""),
         loadValue: state.loadValue,
         applyHunks: vi.fn(),
@@ -326,6 +335,171 @@ describe("EditorClient selection wiring", () => {
     renderShell();
     await (state.composerProps?.beforeSend as () => Promise<void>)();
     expect(state.flush).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("EditorClient PDF text selection sync", () => {
+  const rev = "b".repeat(64);
+  const initialRender = {
+    isCurrent: true,
+    status: "ok",
+    revision: rev,
+    pdfUrl: "blob:local-pdf",
+    lastOkRevision: rev,
+    mainFile: "main.tex",
+    durationMs: 12,
+    diagnostics: [],
+    stats: null,
+  };
+  const docs: DocumentRecord[] = [
+    {
+      id: "d1",
+      path: "main.tex",
+      kind: "tex",
+      updatedAt: "2026-11-12T10:00:00.000Z",
+      content: "first line\nsecond line\nHello world\nfourth line",
+      blobKey: null,
+    },
+  ];
+
+  beforeEach(() => {
+    synctex.map = null;
+    state.revealRange.mockClear();
+    state.revealRanges.mockClear();
+    state.pdfViewerProps = null;
+  });
+
+  function select(
+    page: number,
+    text: string,
+    geometry?: { y: number; height?: number },
+  ): void {
+    const handler = state.pdfViewerProps?.onTextSelect as
+      | ((page: number, text: string, geometry?: { y: number; height?: number }) => void)
+      | undefined;
+    if (!handler) throw new Error("no onTextSelect handler on the PDF viewer");
+    act(() => handler(page, text, geometry));
+  }
+
+  it("looks up the selection after a debounce and reveals the mapped line", async () => {
+    synctex.map = {
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [{ y: 0.4, path: "main.tex", line: 3 }],
+        },
+      ],
+    };
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    // Let the async fetch of the SyncTeX map settle before selecting.
+    await act(async () => {});
+
+    select(1, "Hello world");
+    expect(state.revealRanges).not.toHaveBeenCalled();
+
+    // The final selection must contain the mapped line, not just a call count.
+    await waitFor(() =>
+      expect(state.revealRanges).toHaveBeenCalledWith([
+        { startLine: 3, endLine: 4 },
+      ]),
+    );
+  });
+
+  it("does nothing when there is no SyncTeX map", async () => {
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    await act(async () => {});
+    select(1, "Hello world");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(state.revealRanges).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the selected text matches no anchor", async () => {
+    synctex.map = {
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [{ y: 0.4, path: "main.tex", line: 3 }],
+        },
+      ],
+    };
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    await act(async () => {});
+    select(1, "unrelated prose");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(state.revealRanges).not.toHaveBeenCalled();
+  });
+
+  it("reveals every mapped line of a multi-line selection", async () => {
+    synctex.map = {
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [
+            { y: 0.2, path: "main.tex", line: 1 },
+            { y: 0.4, path: "main.tex", line: 3 },
+          ],
+        },
+      ],
+    };
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    await act(async () => {});
+    select(1, "first line Hello world");
+    // Both ranges must survive in ONE final setSelections call; revealing
+    // them one at a time used to leave only the last line highlighted.
+    await waitFor(() =>
+      expect(state.revealRanges).toHaveBeenCalledWith([
+        { startLine: 1, endLine: 2 },
+        { startLine: 3, endLine: 4 },
+      ]),
+    );
+  });
+
+  it("resolves the selection by geometry even when the rendered text does not match", async () => {
+    synctex.map = {
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [{ y: 0.4, path: "main.tex", line: 3 }],
+        },
+      ],
+    };
+    renderShell({
+      documents: docs,
+      initialDocument: docs[0]!,
+      initialRender,
+    });
+    await screen.findByTestId("pdf-viewer");
+    await act(async () => {});
+    select(1, "unrelated prose", { y: 0.4, height: 0.01 });
+    await waitFor(() =>
+      expect(state.revealRanges).toHaveBeenCalledWith([
+        { startLine: 3, endLine: 4 },
+      ]),
+    );
   });
 });
 
