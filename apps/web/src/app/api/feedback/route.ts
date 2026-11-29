@@ -17,11 +17,12 @@ const submitSchema = z.object({
   comment: z.string().trim().optional(),
 });
 
-/** The trusted hop appended by the platform, never the spoofable leftmost one. */
+/**
+ * The trusted hop appended by the platform, never the spoofable leftmost one.
+ * `x-real-ip` is client-controlled outside Vercel, so it is never a fallback.
+ */
 function trustedForwardedHop(req: NextRequest): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  const rightmost = forwarded?.split(",").at(-1)?.trim();
-  return rightmost || req.headers.get("x-real-ip") || "unknown";
+  return req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "unknown";
 }
 
 export async function POST(req: NextRequest) {

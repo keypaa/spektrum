@@ -145,7 +145,7 @@ describe("POST /api/projects/:projectId/renders", () => {
     expect(await res.json()).toEqual({ revision: validBody.revision });
     expect(state.requireUserCalls).toBeGreaterThan(0);
     expect(state.resolvePrincipalCalls).toBe(0);
-    expect(state.needed).toEqual(["editor"]);
+    expect(state.needed).toEqual(["viewer"]);
     expect(state.calls).toEqual([
       {
         fn: "commitRenderForPrincipal",
@@ -164,7 +164,7 @@ describe("POST /api/projects/:projectId/renders", () => {
     expect(res.status).toBe(200);
     expect(state.requireUserCalls).toBeGreaterThan(0);
     expect(state.resolvePrincipalCalls).toBeGreaterThan(0);
-    expect(state.needed).toEqual(["editor"]);
+    expect(state.needed).toEqual(["viewer"]);
     expect(flushProject).toHaveBeenCalledWith(PROJECT_ID);
     expect(state.calls).toEqual([
       {
@@ -176,11 +176,20 @@ describe("POST /api/projects/:projectId/renders", () => {
     ]);
   });
 
-  it("403s a viewer principal even with denied=false (rank check)", async () => {
+  it("commits a render for a viewer (compile is allowed; no document is mutated)", async () => {
     registered();
     state.role = "viewer";
-    expect((await POST(req(), ctx())).status).toBe(403);
-    expect(state.calls).toEqual([]);
+    const res = await POST(req(), ctx());
+    expect(res.status).toBe(200);
+    expect(state.needed).toEqual(["viewer"]);
+    expect(state.calls).toEqual([
+      {
+        fn: "commitRenderForPrincipal",
+        access: { principal: { kind: "user", id: "u1", role: "owner" }, project: { id: PROJECT_ID, ownerId: "owner-1" }, role: "viewer" },
+        projectId: PROJECT_ID,
+        body: validBody,
+      },
+    ]);
   });
 
   it("maps commit failures to their HTTP status", async () => {

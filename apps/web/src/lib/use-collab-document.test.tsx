@@ -448,6 +448,19 @@ describe("useCollabDocument", () => {
     expect(screen.getByTestId("status").textContent).toBe("offline");
   });
 
+  it("reports a terminal role-downgrade close so the shell can refresh the RSC", () => {
+    const onClose = vi.fn();
+    cleanup();
+    view = render(<Harness {...DEFAULTS} onClose={onClose} />);
+    const p = provider();
+
+    // y-websocket emits `closed` with [closeEvent, provider]; the fake above
+    // passes the same shape so the hook sees the real wire close code.
+    act(() => p.emit("closed", [{ code: 4404, reason: "role downgraded" }, p]));
+    expect(onClose).toHaveBeenCalledWith({ code: 4404, reason: "role downgraded" });
+    expect(screen.getByTestId("status").textContent).toBe("offline");
+  });
+
   it("applies hunks as targeted Y.Text edits so a peer edit between read and apply survives", () => {
     const p = provider();
     const ytext = p.doc.getText(ROOM_TEXT_KEY);

@@ -63,11 +63,11 @@ export async function enqueueProjectCompileForPrincipal(
   options: { force?: boolean; ipHop?: string | undefined } = {},
 ): Promise<CompileRequestResult> {
   const principal = access.principal;
+  // Guest ids already carry the `guest-` prefix; anonymous guests fall back
+  // to the client hop behind the proxy, never to the project owner's id.
   const identity =
     principal.kind === "guest"
-      ? principal.id
-        ? `guest-${principal.id}`
-        : `ip-${options.ipHop ?? "unknown"}`
+      ? principal.id || `ip-${options.ipHop ?? "unknown"}`
       : principal.id;
   return enqueueForProject(access.project.id, mainFile, identity, options);
 }

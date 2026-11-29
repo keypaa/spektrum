@@ -9,9 +9,10 @@ import * as Y from "yjs";
 import { ROOM_TEXT_KEY } from "@/lib/collab-room";
 
 // The client shell refreshes the RSC tree after a mutation; jsdom has no app
-// router, so stub the one hook it uses.
+// router, so stub the one hook it uses with a shared spy we can assert on.
+const router = vi.hoisted(() => ({ refresh: vi.fn(), replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ refresh: vi.fn(), replace: vi.fn() }),
+  useRouter: () => router,
   useSearchParams: () => new URLSearchParams(),
 }));
 
@@ -178,6 +179,7 @@ beforeEach(() => {
   localStorage.clear();
   collab.options = null;
   collab.participants = [];
+  router.refresh.mockClear();
   collab.applyHunks.mockClear();
   collab.writeText.mockClear();
   chat.parts = [];
@@ -563,7 +565,7 @@ describe("EditorClient", () => {
 
 describe("EditorClient share wiring", () => {
   it("opens the Share dialog from the sidebar Invite button", async () => {
-    renderShell();
+    renderShell({ canInvite: true });
     await userEvent.click(screen.getByRole("button", { name: "Invite" }));
     expect(
       screen.getByRole("dialog", { name: 'Share "My Project"' }),
@@ -671,6 +673,26 @@ describe("EditorClient collaboration path selection", () => {
     expect(state.monacoProps?.readOnly).toBe(true);
   });
 
+  it("refreshes the RSC and stays read-only after an editor-to-viewer downgrade", async () => {
+    const view = render(editorTree({ collabEnabled: true, role: "editor", readOnly: false }));
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(state.monacoProps?.readOnly).toBe(false);
+
+    const onClose = collab.options?.onClose as (event: { code: number; reason: string }) => void;
+    expect(onClose).toBeTypeOf("function");
+    act(() => onClose({ code: 4404, reason: "role downgraded" }));
+
+    // Until the refreshed RSC hands back the viewer role, the stale editor
+    // props must not re-enable typing (the next keystroke would be a 4403).
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    expect(collab.options).toMatchObject({ readOnly: true });
+    expect(state.monacoProps?.readOnly).toBe(true);
+
+    view.rerender(editorTree({ collabEnabled: true, role: "viewer", readOnly: true }));
+    expect(collab.options).toMatchObject({ readOnly: true });
+    expect(state.monacoProps?.readOnly).toBe(true);
+  });
+
   it("remote Y.Text change updates Monaco without scheduling a legacy save", async () => {
     collab.status = "connected";
     const doc = { ...DOC, content: "" };
@@ -747,7 +769,7 @@ describe("EditorClient collaboration path selection", () => {
 
   it("feeds live awareness participants into the sidebar and Share dialog", async () => {
     collab.participants = [{ name: "Ada", colour: "#ff0044" }];
-    renderShell({ collabEnabled: true });
+    renderShell({ collabEnabled: true, canInvite: true });
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
     expect(screen.getAllByTestId("presence-avatar")[0]?.getAttribute("aria-label")).toBe(
       "Ada",

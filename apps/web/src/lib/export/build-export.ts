@@ -12,6 +12,7 @@ import {
   getProject,
   getProjectAccessible,
   listAccessibleProjects,
+  type ProjectRow,
 } from "@/lib/projects";
 import type { Principal } from "@/lib/access";
 import { writeZip } from "@/lib/import/zip";
@@ -173,10 +174,12 @@ async function buildProjectExportForProject(
 export async function buildAllExport(
   principal: Principal,
   limits: ExportLimits = {},
+  /** Pre-listed projects from the barrier, so the list is read only once. */
+  projects?: ProjectRow[],
 ): Promise<{ fileName: string; bytes: Uint8Array }> {
   // Owned *and* member projects are visible here; owner-only listProjects
   // would silently drop shared projects from an "export everything" backup.
-  const listed = await listAccessibleProjects(principal);
+  const listed = projects ?? (await listAccessibleProjects(principal));
   const files: ExportFile[] = [];
   // Project names are sanitised into directory segments, and two different
   // names can collapse onto one; a zip is keyed by path, so a collision would

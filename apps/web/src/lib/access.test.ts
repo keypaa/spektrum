@@ -116,12 +116,43 @@ describe("resolvePrincipal / resolveRole role precedence", () => {
     expect(await resolveRole(principal!, { id: projectId, ownerId: OWNER })).toBe("editor");
   });
 
-  it("a userId claim is useless without that account's session", async () => {
+  it("a userId claim for another account is ignored, keeping the session user", async () => {
     getSessionMock.mockResolvedValue({ user: { id: STRANGER, role: "member" } });
-    expect(await resolvePrincipal(requestHeaders(cookieFor(claims(MEMBER))))).toBeNull();
+    expect(await resolvePrincipal(requestHeaders(cookieFor(claims(MEMBER))))).toEqual({
+      kind: "user",
+      id: STRANGER,
+      role: "member",
+    });
 
+    // Without a session there is no identity to fall back to.
     getSessionMock.mockResolvedValue(null);
     expect(await resolvePrincipal(requestHeaders(cookieFor(claims(MEMBER))))).toBeNull();
+  });
+
+  it("a stale link cookie never signs a signed-in user out", async () => {
+    getSessionMock.mockResolvedValue({ user: { id: STRANGER, role: "member" } });
+    const sessionPrincipal = { kind: "user" as const, id: STRANGER, role: "member" };
+
+    expect(
+      await resolvePrincipal(requestHeaders(cookieFor(claims(undefined, NEW_HASH)))),
+    ).toEqual(sessionPrincipal);
+    expect(
+      await resolvePrincipal(
+        requestHeaders(cookieFor({ ...claims(STRANGER), projectId: crypto.randomUUID() })),
+      ),
+    ).toEqual(sessionPrincipal);
+
+    await db
+      .update(projects)
+      .set({ generalAccess: "invited" })
+      .where(eq(projects.id, projectId));
+    try {
+      expect(await resolvePrincipal(requestHeaders(cookieFor(claims(STRANGER))))).toEqual(
+        sessionPrincipal,
+      );
+    } finally {
+      await db.update(projects).set({ generalAccess: "link" }).where(eq(projects.id, projectId));
+    }
   });
 
   it("a banned user with a link cookie is denied", async () => {

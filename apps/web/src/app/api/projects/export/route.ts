@@ -43,7 +43,9 @@ export async function GET(_req?: NextRequest) {
     for (const project of visible) {
       await flushProject(project.id);
     }
-    const zip = await buildAllExport(principal);
+    // Reuse the barrier's list: a second read could diverge if membership
+    // changed while the projects were being flushed.
+    const zip = await buildAllExport(principal, {}, visible);
     return new NextResponse(zip.bytes as unknown as BodyInit, {
       status: 200,
       headers: {

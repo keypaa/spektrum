@@ -136,6 +136,7 @@ export default async function EditorPage({
       }
       user={user}
       canManage={role === "owner"}
+      canInvite={project.canShare}
       collabEnabled={collabEnabled}
       role={role}
       readOnly={readOnly}

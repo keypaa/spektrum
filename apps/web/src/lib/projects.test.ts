@@ -367,7 +367,10 @@ describe("principal-aware access", () => {
     await db.insert(projectMembers).values({ projectId, userId: memberId, role: "editor" });
 
     const member = await getProjectAccessible({ kind: "user", id: memberId, role: "member" }, projectId);
-    expect(member).toMatchObject({ id: projectId, name: "Team", generalAccess: "link" });
+    expect(member).toMatchObject({ id: projectId, name: "Team", generalAccess: "link", canShare: true });
+    expect(
+      await getProjectAccessible({ kind: "user", id: ownerId, role: "owner" }, projectId),
+    ).toMatchObject({ canShare: true });
     expect(member?.mainDocumentId).not.toBeNull();
 
     const guest = await getProjectAccessible(
@@ -405,6 +408,31 @@ describe("principal-aware access", () => {
       .where(eq(projects.id, projectId));
     expect(await getProjectAccessible(guest, projectId, oldClaims)).toBeNull();
     expect((await getProjectAccessible(guest, projectId, linkClaims(projectId, "new-hash")))?.generalAccess).toBe("link");
+  });
+
+  it("a registered non-member with verified link claims reaches the editor project", async () => {
+    const ownerId = await makeOwner();
+    const visitorId = await makeOwner();
+    const projectId = await createProject(ownerId, "Linked").then((p) => p.id);
+    await db
+      .update(projects)
+      .set({ generalAccess: "link", shareTokenHash: "live-hash" })
+      .where(eq(projects.id, projectId));
+    const visitor = { kind: "user" as const, id: visitorId, role: "member" };
+    const claims: LinkClaims = { ...linkClaims(projectId, "live-hash"), userId: visitorId };
+
+    // /share embeds userId for signed-in visitors; the cookie is HMAC-verified
+    // by resolvePrincipal and the hash is re-read here, so this visitor is the
+    // one the link was issued to and may open /u/:id as an editor.
+    expect(await getProjectAccessible(visitor, projectId, claims)).toMatchObject({
+      id: projectId,
+      name: "Linked",
+      generalAccess: "link",
+      canShare: false,
+    });
+    expect(await getProjectAccessible(visitor, projectId, { ...claims, userId: "someone-else" })).toBeNull();
+    expect(await getProjectAccessible(visitor, projectId, { ...claims, tokenHash: "rotated" })).toBeNull();
+    expect(await getProjectAccessible(visitor, projectId)).toBeNull();
   });
 
   it("keeps listProjects as the owner-only wrapper", async () => {

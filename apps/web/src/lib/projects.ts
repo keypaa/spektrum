@@ -29,6 +29,8 @@ export type GeneralAccess = "invited" | "link";
 
 export interface AccessibleProject extends ProjectSummary {
   generalAccess: GeneralAccess;
+  /** Decision 23: only an owner/member may open the read-only Share dialog. */
+  canShare: boolean;
 }
 
 const projectColumns = {
@@ -123,6 +125,7 @@ export async function getProjectAccessible(
     .limit(1);
   if (!row) return null;
 
+  let membership: { userId: string } | undefined;
   if (principal.kind === "guest") {
     // Trust only claims verified by the access layer: a rotated share token
     // must stop working even if a stale principal was resolved earlier.
@@ -130,7 +133,7 @@ export async function getProjectAccessible(
       return null;
     }
   } else if (row.ownerId !== principal.id) {
-    const [membership] = await db
+    [membership] = await db
       .select({ userId: projectMembers.userId })
       .from(projectMembers)
       .where(
@@ -140,7 +143,12 @@ export async function getProjectAccessible(
         ),
       )
       .limit(1);
-    if (!membership) return null;
+    // Decision 10: link visitors are not members. A signed-in visitor's link
+    // cookie embeds their userId; verify it against the live token hash here
+    // so /u/:id resolves the project instead of 404ing for a non-member.
+    if (!membership && !linkClaimsMatchProject(claims, row, { userId: principal.id })) {
+      return null;
+    }
   }
 
   return {
@@ -148,6 +156,9 @@ export async function getProjectAccessible(
     name: row.name,
     mainDocumentId: row.mainDocumentId,
     generalAccess: row.generalAccess,
+    canShare:
+      principal.kind !== "guest" &&
+      (row.ownerId === principal.id || Boolean(membership)),
   };
 }
 

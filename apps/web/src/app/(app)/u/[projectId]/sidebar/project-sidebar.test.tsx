@@ -231,6 +231,14 @@ describe("ProjectSidebar", () => {
     expect(screen.queryByText("Personal workspace")).toBeNull();
   });
 
+  it("hides the Invite button for a registered non-member even with an email", () => {
+    renderSidebar({
+      canInvite: false,
+      user: { name: "Link Visitor", email: "visitor@example.com" },
+    });
+    expect(screen.queryByRole("button", { name: "Invite" })).toBeNull();
+  });
+
   it("shows at most three presence avatars plus an overflow count", () => {
     renderSidebar({
       participants: [

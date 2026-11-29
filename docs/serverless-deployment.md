@@ -351,10 +351,11 @@ repo; only `.env.example` and this document are committed.
   The `upgradeWebSocket` handler needs the Vercel runtime context, so the
   lifecycle tests use a fake socket and a mocked `@vercel/functions`; a live
   two-browser upgrade has not been smoke-tested here (§11).
-- A link-only visitor (no `project_members` row) can edit the shared document
-  but **cannot export or download renders** — export/render routes require
-  membership. A role downgrade takes up to one 15 s heartbeat to take effect on
-  an already-connected socket.
+- A link-only visitor (no `project_members` row) can edit the shared document,
+  compile, view PDFs/logs and **download renders**; only export and project
+  settings require membership. A role downgrade is detected on the next 15 s
+  heartbeat: the socket closes with `4404` and the client refreshes the RSC
+  before re-enabling edits; a full revocation closes with `4403`.
 
 ## 11. Collaboration, sharing and feedback on serverless
 
@@ -388,13 +389,19 @@ sharing from deferred to shipped. All of it reuses existing infrastructure —
 - The GET route uses `@vercel/functions`' `upgradeWebSocket` (Node runtime,
   `force-dynamic`) and speaks a y-websocket-compatible protocol hand-rolled
   against `y-protocols` (sync 0, awareness 1, awareness-query 3).
-- Access is checked at connect (viewer minimum) and re-checked on every update
-  (editor minimum) and on a **15 s heartbeat** that re-parses the stored raw
-  cookie header. A viewer's update closes the socket with `4403`; a rotated
-  link or demotion is seen on the next beat.
+- The room must be an eligible inline text document (`blobKey === null` and a
+  text kind); blob-backed and binary `?room` values are rejected before upgrade.
+- Access is checked at connect (viewer minimum) and the role granted there is
+  re-checked on the **same 15 s heartbeat** that re-parses the stored raw cookie
+  header. Editor→viewer downgrade closes `4404` (the client refreshes its RSC
+  before typing again); full revocation and a viewer's update frame close
+  `4403`. Socket upgrades are capped at 30/min per trusted rightmost forwarded
+  hop, and guest update frames at 60/min per guest identity.
 - There is no room process: each socket owns a `Y.Doc` loaded from Neon, a bus
   subscriber, and awareness state. Updates are appended to `yjs_updates`
-  **before** bus publish, so a publish failure never loses a row.
+  **before** bus publish, so a publish failure never loses a row. A reconnect
+  step-2 from an editor carrying peer-unknown state takes the same durable path
+  as an update frame; viewer step-2 stays in memory only.
 
 ### Room lifecycle and the projection barrier
 
@@ -405,8 +412,10 @@ sharing from deferred to shipped. All of it reuses existing infrastructure —
   `documents.content`. The client calls it before compile/export/render commit;
   export/all-export and duplicate use principal-aware variants so link-only
   visitors get 404.
-- `/api/projects/<projectId>/render-artifacts/sign` is the project-scoped,
-  editor-only signing route used for guest render uploads.
+- `/api/projects/<projectId>/render-artifacts/sign` is the project-scoped render
+  signing route used for link-guest uploads; viewers may sign a render because
+  keys are owner-scoped and signing does not mutate a document. Render commits
+  likewise require viewer, not editor, access.
 
 ### Reconnect and 300 s ceiling
 

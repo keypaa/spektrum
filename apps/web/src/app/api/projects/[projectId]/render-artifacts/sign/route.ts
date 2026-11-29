@@ -46,7 +46,8 @@ function quotaIdentity(
   hop: string | undefined,
 ): string {
   if (principal.kind === "guest") {
-    return principal.id ? `guest-${principal.id}` : `ip-${hop ?? "unknown"}`;
+    // Guest ids are already `guest-<fingerprint>` (see resolvePrincipal).
+    return principal.id ? principal.id : `ip-${hop ?? "unknown"}`;
   }
   return principal.id;
 }
@@ -74,7 +75,9 @@ export async function POST(
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
 
-    const access = await requireProjectAccess(principal, projectId, "editor");
+    // Viewers may compile and download renders (decision 3). Render keys are
+    // owner-scoped, so signing one grants no document mutation ability.
+    const access = await requireProjectAccess(principal, projectId, "viewer");
     const body = signBodySchema.parse(await req.json());
     const maxBytes = MAX_UPLOAD_BYTES.render;
     if (body.sizeBytes > maxBytes) {

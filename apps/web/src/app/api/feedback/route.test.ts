@@ -135,6 +135,21 @@ describe("POST /api/feedback", () => {
     expect((await POST(req({ rating: "helpful" }, `9.9.9.9, ${ips.genuine}`))).status).toBe(201);
   });
 
+  it("ignores a client-supplied x-real-ip when the platform did not add a hop", async () => {
+    const response = await POST(
+      new Request("http://localhost:3000/api/feedback", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-real-ip": ips.spoofed,
+        },
+        body: JSON.stringify({ rating: "helpful" }),
+      }) as never,
+    );
+    expect(response.status).toBe(201);
+    expect(state.keys).toEqual(["feedback:unknown"]);
+  });
+
   it("rejects an invalid rating or a malformed body", async () => {
     expect((await POST(req({ rating: "amazing" }))).status).toBe(400);
     expect((await POST(req({ comment: "no rating" }))).status).toBe(400);

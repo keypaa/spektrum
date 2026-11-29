@@ -9,13 +9,14 @@ const RANK: Record<string, number> = { owner: 3, editor: 2, viewer: 1 };
 const state = vi.hoisted(() => ({
   principal: null as null | Record<string, unknown>,
   role: "editor" as string,
-  claims: null as null | { projectId: string; tokenHash: string; exp: number },
+  claims: null as null | { projectId: string; tokenHash: string; userId?: string; exp: number },
   projectClaims: [] as Array<unknown>,
   needed: [] as string[],
   redirects: [] as string[],
   keyStatusCalls: [] as string[],
   dbSelectCalls: 0,
   generalAccess: "link" as "link" | "invited",
+  canShare: false,
   memberRows: [] as Array<{ userId: string }>,
 }));
 
@@ -50,6 +51,7 @@ vi.mock("@/lib/projects", () => ({
     state.projectClaims.push(claims);
     return {
       id: PROJECT_ID, name: "Shared Project", mainDocumentId: "doc-1", generalAccess: state.generalAccess,
+      canShare: state.canShare,
     };
   }),
   listAccessibleProjects: vi.fn(async () => [{ id: PROJECT_ID, name: "Shared Project" }]),
@@ -100,6 +102,7 @@ vi.mock("./editor-client", () => ({
     role: string;
     readOnly: boolean;
     collabEnabled: boolean;
+    canInvite: boolean;
   }) => (
     <div
       data-testid="editor-client"
@@ -111,6 +114,7 @@ vi.mock("./editor-client", () => ({
       data-role={props.role}
       data-read-only={String(props.readOnly)}
       data-collab={String(props.collabEnabled)}
+      data-can-invite={String(props.canInvite)}
     />
   ),
 }));
@@ -135,6 +139,7 @@ beforeEach(() => {
   state.keyStatusCalls = [];
   state.dbSelectCalls = 0;
   state.generalAccess = "link";
+  state.canShare = false;
   state.memberRows = [];
 });
 
@@ -151,6 +156,25 @@ describe("EditorPage", () => {
     expect(listDocumentRecords).toHaveBeenCalledWith(PROJECT_ID);
     expect(state.keyStatusCalls).toEqual([]);
     expect(state.dbSelectCalls).toBe(0);
+  });
+
+  it("a registered non-member opens /u/:id via a link cookie and sees the editor", async () => {
+    state.principal = { kind: "user", id: "visitor-1", role: "editor" };
+    state.claims = { projectId: PROJECT_ID, tokenHash: "hash", userId: "visitor-1", exp: Math.floor(Date.now() / 1000) + 3600 };
+    const markup = renderToStaticMarkup(await page());
+    expect(markup).toContain('data-testid="editor-client"');
+    expect(markup).toContain('data-user="Ada Lovelace"');
+    expect(getProjectAccessible).toHaveBeenCalledWith(expect.anything(), PROJECT_ID, state.claims);
+  });
+
+  it("only project owners and members get the Invite control", async () => {
+    state.principal = { kind: "user", id: "visitor-1", role: "editor" };
+    state.claims = { projectId: PROJECT_ID, tokenHash: "hash", userId: "visitor-1", exp: Math.floor(Date.now() / 1000) + 3600 };
+    expect(renderToStaticMarkup(await page())).toContain('data-can-invite="false"');
+
+    state.principal = { kind: "user", id: "member-1", role: "viewer" };
+    state.canShare = true;
+    expect(renderToStaticMarkup(await page())).toContain('data-can-invite="true"');
   });
 
   it("registered users keep the BYOK key status and profile lookup", async () => {

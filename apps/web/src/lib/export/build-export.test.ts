@@ -118,6 +118,36 @@ describe("member-project export", () => {
     );
     await db.delete(users).where(eq(users.id, owner!.id));
   });
+
+  it("buildAllExport honours an already-listed project set without re-listing", async () => {
+    const principal: Principal = { kind: "user", id: userId, role: "member" };
+    const [other] = await db
+      .insert(projects)
+      .values({ ownerId: userId, name: `Other ${run}` })
+      .returning({ id: projects.id });
+    await db.insert(documents).values({
+      projectId: other!.id,
+      path: `unlisted-${run}.tex`,
+      kind: "tex",
+      content: "must not be listed twice",
+    });
+    const selected = [
+      {
+        id: (await db
+          .select({ id: projects.id })
+          .from(projects)
+          .where(eq(projects.ownerId, userId))
+          .limit(1))[0]!.id,
+        name: "Exp Project",
+        folderId: null,
+        createdAt: new Date(),
+      },
+    ];
+    const all = await buildAllExport(principal, {}, selected);
+    const paths = readZip(all.bytes).map((entry) => entry.path);
+    expect(paths).toContain("Exp Project/main.tex");
+    expect(paths.some((path) => path.includes(`unlisted-${run}.tex`))).toBe(false);
+  });
 });
 
 describe("uniqueSegments", () => {

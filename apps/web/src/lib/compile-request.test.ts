@@ -131,8 +131,8 @@ describe("enqueueProjectCompileForPrincipal", () => {
 
     const keys = mocks.consume.mock.calls.map((call) => call[0]);
     expect(keys).toEqual([
-      "compileHourly:guest-guest-abc",
-      "compile:guest-guest-abc",
+      "compileHourly:guest-abc",
+      "compile:guest-abc",
     ]);
     expect(keys.some((key) => String(key).includes("owner-1"))).toBe(false);
   });

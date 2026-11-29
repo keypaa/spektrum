@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDecoder, readVarUint, readVarUint8Array } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeVarUint, writeVarUint8Array } from "lib0/encoding";
@@ -15,6 +15,7 @@ import { Awareness, encodeAwarenessUpdate } from "y-protocols/awareness";
 import * as Y from "yjs";
 import { db, pool } from "@spektrum/db";
 import { documents, projectMembers, projects, users, yjsSnapshots, yjsUpdates } from "@spektrum/db/schema";
+import { BUDGETS } from "@spektrum/shared/rate-limit";
 
 const getSessionMock = vi.hoisted(() =>
   vi.fn(async (_args: { headers: Headers }) => null as { user: { id: string; role: string } } | null),
@@ -22,22 +23,32 @@ const getSessionMock = vi.hoisted(() =>
 const upgradeMock = vi.hoisted(() => vi.fn());
 const publishMock = vi.hoisted(() => vi.fn(async (_channel: string, _payload: string) => {}));
 const subscribeMock = vi.hoisted(() => vi.fn(() => () => {}));
+const consumeMock = vi.hoisted(() =>
+  vi.fn(async (_key: string, _budget: unknown) => ({ allowed: true, retryAfterMs: 0 })),
+);
 
 vi.mock("../../../../auth/auth", () => ({ auth: { api: { getSession: getSessionMock } } }));
 vi.mock("@vercel/functions", () => ({ upgradeWebSocket: upgradeMock }));
 vi.mock("@spektrum/shared/realtime-bus", () => ({
   realtimeBus: { publish: publishMock, subscribe: subscribeMock },
 }));
+vi.mock("@spektrum/shared/rate-limit", async (io) => ({
+  ...(await io<typeof import("@spektrum/shared/rate-limit")>()),
+  consume: consumeMock,
+}));
 
 import {
   LINK_ACCESS_COOKIE,
   signLinkAccess,
 } from "../../../../lib/access";
-import { ROOM_TEXT_KEY, roomText } from "../../../../lib/yjs-store";
+import { flushProject, ROOM_TEXT_KEY, roomText } from "../../../../lib/yjs-store";
+import { buildProjectExport } from "../../../../lib/export/build-export";
+import { readZip } from "../../../../lib/import/zip";
 import { GET, serveRoomSocket } from "./route";
 
 const OWNER = `rt-owner-${randomUUID()}`;
 const VIEWER = `rt-viewer-${randomUUID()}`;
+const EDITOR = `rt-editor-${randomUUID()}`;
 const TOKEN = "room-token-before-rotation";
 const HASH = createHash("sha256").update(TOKEN).digest("hex");
 const NEW_HASH = createHash("sha256").update("rotated-room-token").digest("hex");
@@ -129,16 +140,21 @@ function textUpdate(text: string, doc = new Y.Doc()): Uint8Array {
   return Y.encodeStateAsUpdate(doc);
 }
 
-async function updateRows(documentId: string) {
+async function updateRows(documentId: string, targetProject = projectId) {
   return db
     .select()
     .from(yjsUpdates)
-    .where(and(eq(yjsUpdates.projectId, projectId), eq(yjsUpdates.documentId, documentId)))
+    .where(and(eq(yjsUpdates.projectId, targetProject), eq(yjsUpdates.documentId, documentId)))
     .orderBy(yjsUpdates.id);
 }
 
-async function openSocket(targetProject: string, docId: string, cookie?: string): Promise<FakeSocket> {
-  const headers = new Headers(cookie ? { cookie } : {});
+async function openSocket(
+  targetProject: string,
+  docId: string,
+  cookie?: string,
+  extraHeaders: Record<string, string> = {},
+): Promise<FakeSocket> {
+  const headers = new Headers({ ...(cookie ? { cookie } : {}), ...extraHeaders });
   const request = new Request(
     `http://localhost/api/realtime/${targetProject}?room=${targetProject}:${docId}`,
     { headers },
@@ -164,13 +180,17 @@ beforeAll(async () => {
   await db.insert(users).values([
     { id: OWNER, email: `${OWNER}@test.local`, name: "Owner" },
     { id: VIEWER, email: `${VIEWER}@test.local`, name: "Viewer" },
+    { id: EDITOR, email: `${EDITOR}@test.local`, name: "Editor" },
   ]);
   const [row] = await db
     .insert(projects)
     .values({ ownerId: OWNER, name: "Realtime", generalAccess: "invited" })
     .returning({ id: projects.id });
   projectId = row!.id;
-  await db.insert(projectMembers).values({ projectId, userId: VIEWER, role: "viewer" });
+  await db.insert(projectMembers).values([
+    { projectId, userId: VIEWER, role: "viewer" },
+    { projectId, userId: EDITOR, role: "editor" },
+  ]);
   const [link] = await db
     .insert(projects)
     .values({ ownerId: OWNER, name: "Link room", generalAccess: "link", shareTokenHash: HASH })
@@ -198,6 +218,8 @@ beforeEach(async () => {
   publishMock.mockReset();
   subscribeMock.mockReset();
   subscribeMock.mockImplementation(() => () => {});
+  consumeMock.mockReset();
+  consumeMock.mockResolvedValue({ allowed: true, retryAfterMs: 0 });
   getSessionMock.mockReset();
   getSessionMock.mockResolvedValue({ user: { id: OWNER, role: "owner" } });
 });
@@ -211,7 +233,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   for (const ws of sockets) ws.removeAllListeners();
-  await db.delete(users).where(eq(users.id, OWNER));
+  await db.delete(users).where(inArray(users.id, [OWNER, VIEWER, EDITOR]));
   await pool.end();
 });
 
@@ -228,28 +250,170 @@ describe("GET /api/realtime/[projectId]", () => {
     expect(upgradeMock).not.toHaveBeenCalled();
   });
 
-  it("sync step 1 and 2 exchange state with the room", async () => {
+  it("429s a socket upgrade when the connect budget is exhausted", async () => {
+    consumeMock.mockResolvedValueOnce({ allowed: false, retryAfterMs: 12_000 });
+    const request = new Request(
+      `http://localhost/api/realtime/${projectId}?room=${projectId}:${documentId}`,
+      { headers: { "x-forwarded-for": "198.51.100.99, 203.0.113.9" } },
+    );
+    const res = await GET(request, {
+      params: Promise.resolve({ projectId }),
+    } as Parameters<typeof GET>[1]);
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("12");
+    expect(upgradeMock).not.toHaveBeenCalled();
+    // The rightmost hop is added by the platform; the leftmost is spoofable.
+    expect(consumeMock).toHaveBeenCalledWith("ws-connect:203.0.113.9", BUDGETS.wsConnect);
+  });
+
+  it("counts a socket upgrade against the trusted hop even when allowed", async () => {
+    await openSocket(projectId, documentId, undefined, {
+      "x-forwarded-for": "1.1.1.1, 203.0.113.9",
+    });
+    expect(consumeMock).toHaveBeenCalledWith("ws-connect:203.0.113.9", BUDGETS.wsConnect);
+  });
+
+  it("drops guest updates when the guest burst budget is exhausted", async () => {
+    const value = signLinkAccess({
+      projectId: linkProjectId,
+      tokenHash: HASH,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const guestId = `guest-${createHash("sha256").update(value).digest("hex").slice(0, 24)}`;
+    consumeMock.mockImplementation(async (key: string) => ({
+      allowed: !key.startsWith("guest-updates:"),
+      retryAfterMs: 0,
+    }));
+    getSessionMock.mockResolvedValue(null);
+    const ws = await openSocket(linkProjectId, linkDocumentId, `${LINK_ACCESS_COOKIE}=${value}`);
+
+    send(ws, updateFrame(textUpdate("guest burst")));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(consumeMock).toHaveBeenCalledWith(`guest-updates:${guestId}`, BUDGETS.guestUpdates);
+    expect(await updateRows(linkDocumentId, linkProjectId)).toHaveLength(0);
+    expect(
+      publishMock.mock.calls.some((c) => {
+        const envelope = JSON.parse(Buffer.from(c[1] as string, "base64").toString("utf8")) as {
+          kind: string;
+        };
+        return envelope.kind === "update";
+      }),
+    ).toBe(false);
+    expect(ws.closed).toBeNull();
+  });
+
+  it("does not charge a signed-in editor update to the guest budget", async () => {
+    const ws = await openSocket(projectId, documentId);
+    send(ws, updateFrame(textUpdate("editor write")));
+    await vi.waitFor(async () => expect(await updateRows(documentId)).toHaveLength(1));
+    expect(
+      consumeMock.mock.calls.some(([key]) => String(key).startsWith("guest-updates:")),
+    ).toBe(false);
+  });
+
+  it("refuses rooms for blob-backed and binary documents", async () => {
+    const [blob] = await db
+      .insert(documents)
+      .values({ projectId, path: "blob.tex", kind: "tex", content: null, blobKey: "p1/blob.tex" })
+      .returning({ id: documents.id });
+    const [image] = await db
+      .insert(documents)
+      .values({ projectId, path: "pic.png", kind: "img", content: null, blobKey: null })
+      .returning({ id: documents.id });
+
+    try {
+      for (const id of [blob!.id, image!.id]) {
+        const res = await GET(
+          new Request(`http://localhost/api/realtime/${projectId}?room=${projectId}:${id}`),
+          { params: Promise.resolve({ projectId }) } as Parameters<typeof GET>[1],
+        );
+        expect(res.status).toBe(400);
+      }
+      expect(upgradeMock).not.toHaveBeenCalled();
+    } finally {
+      // Keep this project's export fixture blob-free for the durability test.
+      await db.delete(documents).where(inArray(documents.id, [blob!.id, image!.id]));
+    }
+  });
+
+  it("sync step 1 answers with stored state and a no-op step2 is not persisted", async () => {
     const ws = await openSocket(projectId, documentId);
     expect(ws.sent.some((m) => innerSyncType(m) === messageYjsSyncStep1)).toBe(true);
     expect(ws.sent.some((m) => innerSyncType(m) === messageYjsSyncStep2)).toBe(true);
 
+    // A normal handshake: the client's step2 contains no state the server
+    // lacks, so it must not create a needless durability row or publish.
+    const server = await import("../../../../lib/yjs-store").then((m) =>
+      m.loadRoom(projectId, documentId),
+    );
     const client = new Y.Doc();
-    client.getText(ROOM_TEXT_KEY).insert(0, "client text");
+    Y.applyUpdate(client, Y.encodeStateAsUpdate(server));
     const before = ws.sent.length;
-    send(ws, frameSync(syncStep1(client)));
+    send(ws, frameSync(syncStep1(new Y.Doc())));
     await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(before));
     expect(innerSyncType(ws.sent.at(-1)!)).toBe(messageYjsSyncStep2);
-
-    const serverState = Y.encodeStateVector(await import("../../../../lib/yjs-store").then((m) => m.loadRoom(projectId, documentId)));
-    send(ws, frameSync(syncStep2(client, serverState)));
-    // Step2 is applied locally but not re-persisted (the sender owns the row).
-    const afterStep2 = ws.sent.length;
-    send(ws, frameSync(syncStep1(new Y.Doc())));
-    await vi.waitFor(() => expect(ws.sent.length).toBeGreaterThan(afterStep2));
     const applied = new Y.Doc();
     Y.applyUpdate(applied, syncPayload(ws.sent.at(-1)!, messageYjsSyncStep2));
-    expect(applied.getText(ROOM_TEXT_KEY).toString()).toContain("client text");
+    expect(applied.getText(ROOM_TEXT_KEY).toString()).toBe("server text");
+
+    const afterHandshake = ws.sent.length;
+    send(ws, frameSync(syncStep2(client, Y.encodeStateVector(server))));
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(await updateRows(documentId)).toHaveLength(0);
+    expect(ws.sent.length).toBe(afterHandshake);
+  });
+
+  it("an editor reconnect step2 with peer-unknown state survives flushRoom and reaches export", async () => {
+    const ws = await openSocket(projectId, documentId);
+    const published: string[] = [];
+    publishMock.mockImplementation(async (_channel: string, payload: string) => {
+      const envelope = JSON.parse(Buffer.from(payload, "base64").toString("utf8")) as {
+        kind: string;
+        payload: string;
+      };
+      if (envelope.kind === "update") published.push(envelope.payload);
+    });
+
+    // y-websocket drops frames while the socket is down. On reconnect it sends
+    // only step1; our answer gives it a step2 carrying edits the server never
+    // saw. Those edits must take the same durable path as an update frame.
+    const server = await import("../../../../lib/yjs-store").then((m) =>
+      m.loadRoom(projectId, documentId),
+    );
+    const client = new Y.Doc();
+    Y.applyUpdate(client, Y.encodeStateAsUpdate(server));
+    const text = client.getText(ROOM_TEXT_KEY);
+    text.insert(text.length, " typed while offline");
+
+    send(ws, frameSync(syncStep2(client)));
+    await vi.waitFor(async () => expect(await updateRows(documentId)).toHaveLength(1));
+    const [row] = await updateRows(documentId);
+    const replay = new Y.Doc();
+    Y.applyUpdate(replay, Y.encodeStateAsUpdate(server));
+    Y.applyUpdate(replay, new Uint8Array(row!.update));
+    expect(replay.getText(ROOM_TEXT_KEY).toString()).toBe("server text typed while offline");
+    await vi.waitFor(() => expect(published).toHaveLength(1));
+
+    // Compaction must fold the step2 row into the snapshot, not rebuild from
+    // the stale documents.content seed.
+    const { flushRoom } = await import("../../../../lib/yjs-store");
+    await flushRoom(projectId, documentId);
+    expect(await updateRows(documentId)).toHaveLength(0);
+    expect(await roomText(projectId, documentId)).toBe("server text typed while offline");
+
+    // The projection barrier and the export both read documents.content.
+    await flushProject(projectId);
+    const [stored] = await db
+      .select({ content: documents.content })
+      .from(documents)
+      .where(eq(documents.id, documentId));
+    expect(stored!.content).toBe("server text typed while offline");
+    const zipped = await buildProjectExport(OWNER, projectId);
+    const exported = readZip(zipped!.bytes)
+      .map((entry) => new TextDecoder().decode(entry.data))
+      .join("\n");
+    expect(exported).toContain("server text typed while offline");
   });
 
   it("persists and publishes an update, with the row present before publish", async () => {
@@ -395,6 +559,48 @@ describe("GET /api/realtime/[projectId]", () => {
     await vi.waitFor(() => expect(ws.closed).not.toBeNull());
     expect(ws.closed!.code).toBe(1000);
     expect(ws.closed!.reason).toContain("duration");
+  });
+
+  it("closes with 4404 when an editor is downgraded to viewer but keeps access", async () => {
+    vi.useFakeTimers();
+    try {
+      getSessionMock.mockResolvedValue({ user: { id: EDITOR, role: "member" } });
+      const ws = await openSocket(projectId, documentId);
+      expect(ws.closed).toBeNull();
+
+      await db
+        .update(projectMembers)
+        .set({ role: "viewer" })
+        .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, EDITOR)));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() => expect(ws.closed).not.toBeNull(), { timeout: 2_000 });
+
+      expect(ws.closed!.code).toBe(4404);
+      expect(ws.closed!.reason).toContain("role");
+    } finally {
+      await db
+        .update(projectMembers)
+        .set({ role: "editor" })
+        .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, EDITOR)));
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes with 4403 when a signed-in editor loses all project access", async () => {
+    vi.useFakeTimers();
+    try {
+      getSessionMock.mockResolvedValue({ user: { id: EDITOR, role: "member" } });
+      const ws = await openSocket(projectId, documentId);
+      await db
+        .delete(projectMembers)
+        .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, EDITOR)));
+      await vi.advanceTimersByTimeAsync(15_000);
+      await vi.waitFor(() => expect(ws.closed).not.toBeNull(), { timeout: 2_000 });
+      expect(ws.closed!.code).toBe(4403);
+    } finally {
+      await db.insert(projectMembers).values({ projectId, userId: EDITOR, role: "editor" });
+      vi.useRealTimers();
+    }
   });
 
   it("re-parses the stored cookie on the heartbeat and closes on token rotation", async () => {

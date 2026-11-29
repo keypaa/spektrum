@@ -61,6 +61,7 @@ export function ShareDialog({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -69,6 +70,7 @@ export function ShareDialog({
     setError(null);
     setNotice(null);
     setCopied(false);
+    setCopyFailed(false);
     void fetch(`/api/projects/${projectId}/sharing`, { cache: "no-store" })
       .then(async (response) => {
         if (!response.ok) {
@@ -94,10 +96,13 @@ export function ShareDialog({
   }, [open, projectId]);
 
   useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 2000);
+    if (!copied && !copyFailed) return;
+    const timer = setTimeout(() => {
+      setCopied(false);
+      setCopyFailed(false);
+    }, 2000);
     return () => clearTimeout(timer);
-  }, [copied]);
+  }, [copied, copyFailed]);
 
   const manager = state?.canManage ?? canManage;
   const access = state?.generalAccess ?? "invited";
@@ -174,11 +179,14 @@ export function ShareDialog({
     const path = access === "link" && state?.link ? state.link : `/u/${projectId}`;
     const origin = typeof window === "undefined" ? "" : window.location.origin;
     try {
-      await navigator.clipboard?.writeText(`${origin}${path}`);
+      if (!navigator.clipboard) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(`${origin}${path}`);
+      setCopyFailed(false);
+      setCopied(true);
     } catch {
-      // A denied clipboard permission still confirms the intended action.
+      setCopied(false);
+      setCopyFailed(true);
     }
-    setCopied(true);
   }, [access, projectId, state?.link]);
 
   if (!open) return null;
@@ -321,6 +329,15 @@ export function ShareDialog({
           className="fixed bottom-8 left-1/2 -translate-x-1/2 rounded-full bg-button-primary-bg px-4 py-2 text-sm text-button-primary-text"
         >
           Copied!
+        </div>
+      ) : null}
+      {copyFailed ? (
+        <div
+          role="alert"
+          data-testid="copy-error"
+          className="fixed bottom-8 left-1/2 -translate-x-1/2 rounded-full bg-button-primary-bg px-4 py-2 text-sm text-button-primary-text"
+        >
+          Could not copy link
         </div>
       ) : null}
     </div>

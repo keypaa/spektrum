@@ -26,9 +26,13 @@ import {
   requireProjectAccess,
   resolvePrincipal,
   type Principal,
+  type ProjectRole,
 } from "../../../../lib/access";
 import { errorResponse } from "../../../../auth/route-errors";
+import { canUseRoom } from "../../../../lib/collab-eligibility";
+import { getDocumentByIdForProject } from "../../../../lib/documents";
 import { realtimeBus, type RealtimeBus } from "@spektrum/shared/realtime-bus";
+import { BUDGETS, consume } from "@spektrum/shared/rate-limit";
 import { createDecoder, readVarUint, readVarUint8Array } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeVarUint, writeVarUint8Array } from "lib0/encoding";
 import {
@@ -60,6 +64,12 @@ const COMPACTION_THRESHOLD = 200;
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
 const MESSAGE_QUERY_AWARENESS = 3;
+
+/** The rightmost forwarded hop is set by the platform; the leftmost is spoofable. */
+function trustedHop(headers: Headers): string {
+  return headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || "unknown";
+}
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -147,6 +157,8 @@ export interface RoomSocketOptions {
   /** Raw header stored at upgrade; re-parsed on every access heartbeat. */
   cookieHeader: string;
   principal: Principal;
+  /** Role checked at upgrade; the same role is re-checked on every heartbeat. */
+  requiredRole?: ProjectRole;
   bus?: RealtimeBus;
   heartbeatMs?: number;
   maxDurationMs?: number;
@@ -200,6 +212,29 @@ export async function serveRoomSocket(
     await bus.publish(channel, encodeRoomBroadcast(message));
   }
 
+  /** The one durable path for editor writes (update frames and reconnect step2). */
+  async function applyDurableUpdate(update: Uint8Array, origin: string): Promise<void> {
+    // Guests share one anonymous budget per signed identity; registered users
+    // are charged by their own session/compile budgets elsewhere.
+    if (principal.kind === "guest") {
+      const limited = await consume(`guest-updates:${principal.id}`, BUDGETS.guestUpdates);
+      if (!limited.allowed) return;
+    }
+    // Durability comes first, then in-memory consistency. A bus failure is
+    // isolated below so it cannot strand the local doc or its peers stale.
+    await appendUpdate(projectId, documentId, update);
+    Y.applyUpdate(doc, update, origin);
+    relayLocal(channel, updateFrame(update), session);
+    pending += 1;
+    if (pending >= COMPACTION_THRESHOLD) await compact();
+    try {
+      await publish({ instance, kind: "update", payload: base64(update) });
+    } catch {
+      // Best effort: the row is committed and every local socket is current;
+      // remote peers resync from Postgres on their next connection.
+    }
+  }
+
   // Every socket has its own subscriber. The bus owns the codec and passes
   // the base64 envelope through verbatim, including SSE framing safety.
   const unsubscribe = bus.subscribe(channel, (raw) => {
@@ -251,11 +286,24 @@ export async function serveRoomSocket(
 
     const update = readVarUint8Array(syncDecoder);
     if (syncType === messageYjsSyncStep2) {
-      // Step2 is the client's answer to the step1 we send on connect: it is
-      // part of the normal handshake, so EVERY role must be able to apply it.
-      // It carries state the sender already persisted — never re-persist or
-      // re-publish it here.
-      Y.applyUpdate(doc, update, "sync-step2");
+      // Step2 is the client's answer to our step1. In a normal handshake it
+      // carries no state the server lacks. On reconnect, however, y-websocket
+      // drops frames while disconnected and resends only step1 — the client's
+      // step2 then carries edits the server never persisted. Those edits take
+      // the durable path after the same editor check as an update frame.
+      // Viewers still get their in-memory sync; they never persist a write.
+      const newState = Y.diffUpdate(update, Y.encodeStateVector(doc));
+      if (newState.length <= 2) {
+        Y.applyUpdate(doc, update, "sync-step2");
+        return;
+      }
+      try {
+        await requireProjectAccess(principal, projectId, "editor");
+      } catch {
+        Y.applyUpdate(doc, update, "sync-step2");
+        return;
+      }
+      await applyDurableUpdate(newState, "sync-step2");
       return;
     }
 
@@ -267,19 +315,7 @@ export async function serveRoomSocket(
       socket.close(4403, "editor access required");
       return;
     }
-    // Durability comes first, then in-memory consistency. A bus failure is
-    // isolated below so it cannot strand the local doc or its peers stale.
-    await appendUpdate(projectId, documentId, update);
-    Y.applyUpdate(doc, update, "socket");
-    relayLocal(channel, updateFrame(update), session);
-    pending += 1;
-    if (pending >= COMPACTION_THRESHOLD) await compact();
-    try {
-      await publish({ instance, kind: "update", payload: base64(update) });
-    } catch {
-      // Best effort: the row is committed and every local socket is current;
-      // remote peers resync from Postgres on their next connection.
-    }
+    await applyDurableUpdate(update, "socket");
   }
 
   // Serialise message handling so persistence and publication keep wire order.
@@ -298,7 +334,18 @@ export async function serveRoomSocket(
       // shareTokenHash inside requireProjectAccess is what detects revocation.
       const headers = new Headers({ cookie: options.cookieHeader });
       const current = await resolvePrincipal(headers);
-      await requireProjectAccess(current, projectId, "viewer");
+      try {
+        await requireProjectAccess(current, projectId, options.requiredRole ?? "viewer");
+      } catch {
+        // A viewer still has access but the upgrade role (editor) was removed:
+        // a distinct code lets the client refresh its RSC role before typing.
+        try {
+          await requireProjectAccess(current, projectId, "viewer");
+          socket.close(4404, "role downgraded");
+        } catch {
+          socket.close(4403, "access revoked");
+        }
+      }
     } catch {
       socket.close(4403, "access revoked");
     } finally {
@@ -348,11 +395,25 @@ export async function GET(request: Request, context: RouteContextShape): Promise
       return new Response("invalid room", { status: 400 });
     }
 
+    const documentId = parts[1]!;
+    // The room name is client-supplied: never let a blob-backed or binary
+    // document open a Yjs room (decision 21).
+    const document = await getDocumentByIdForProject(projectId, documentId);
+    if (!document || !canUseRoom(document)) {
+      return new Response("ineligible room", { status: 400 });
+    }
+
+    const limited = await consume(`ws-connect:${trustedHop(request.headers)}`, BUDGETS.wsConnect);
+    if (!limited.allowed) {
+      return new Response("too many requests", {
+        status: 429,
+        headers: { "retry-after": String(Math.max(1, Math.ceil(limited.retryAfterMs / 1000))) },
+      });
+    }
     const principal = await resolvePrincipal(request.headers);
-    await requireProjectAccess(principal, projectId, "viewer");
+    const access = await requireProjectAccess(principal, projectId, "viewer");
     // Stored verbatim: the session/link cookie is re-parsed on each heartbeat.
     const cookieHeader = request.headers.get("cookie") ?? "";
-    const documentId = parts[1]!;
 
     return await upgradeWebSocket(
       (ws) =>
@@ -361,6 +422,7 @@ export async function GET(request: Request, context: RouteContextShape): Promise
           documentId,
           cookieHeader,
           principal: principal!,
+          requiredRole: access.role,
         }),
       { maxPayload: 256 * 1024 },
     );

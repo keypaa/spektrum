@@ -123,7 +123,7 @@ describe("POST /api/projects/:id/render-artifacts/sign", () => {
 
   it("charges guest storage quota to the guest, never the owner", async () => {
     await POST(req(), ctx());
-    expect(state.quotaCalls).toEqual([{ id: "guest-guest-abc", bytes: 1024 }]);
+    expect(state.quotaCalls).toEqual([{ id: "guest-abc", bytes: 1024 }]);
     expect(state.quotaCalls.some((c) => c.id === OWNER)).toBe(false);
   });
 
@@ -153,11 +153,15 @@ describe("POST /api/projects/:id/render-artifacts/sign", () => {
     expect(state.quotaCalls).toEqual([{ id: "u1", bytes: 1024 }]);
   });
 
-  it("rejects a viewer, a non-render kind, an oversize declaration, a bad id and a cross-origin request", async () => {
+  it("lets a viewer sign render artifacts because the keys are owner-scoped", async () => {
     state.role = "viewer";
-    expect((await POST(req(), ctx())).status).toBe(403);
-    state.role = "editor";
+    const res = await POST(req(), ctx());
+    expect(res.status).toBe(201);
+    const result = await res.json();
+    expect(assertScopedKey(OWNER, "render", result.key)).toBe(true);
+  });
 
+  it("rejects a non-render kind, an oversize declaration, a bad id and a cross-origin request", async () => {
     expect((await POST(req(body({ kind: "workspace" })), ctx())).status).toBe(400);
     expect((await POST(req(body({ sizeBytes: 30 * 1024 * 1024 })), ctx())).status).toBe(413);
     expect((await POST(req(), ctx("not-a-uuid"))).status).toBe(404);

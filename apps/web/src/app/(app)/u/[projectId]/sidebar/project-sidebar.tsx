@@ -61,6 +61,8 @@ export interface ProjectSidebarProps {
   onDeleteThread(thread: ChatThreadSummary): void;
   onRegenerateThread(thread: ChatThreadSummary): void;
   user: { name: string; email?: string };
+  /** Registered owner/member only — email alone does not grant sharing. */
+  canInvite?: boolean;
   /** Opens the Share dialog; only shown for registered principals. */
   onInvite(): void;
   /** Live awareness presence from the collaboration hook. */
@@ -112,6 +114,7 @@ export function ProjectSidebar({
   onDeleteThread,
   onRegenerateThread,
   user,
+  canInvite = Boolean(user.email),
   onInvite,
   participants = [],
 }: ProjectSidebarProps) {
@@ -220,7 +223,7 @@ export function ProjectSidebar({
               ) : null}
             </div>
           ) : null}
-          {user.email ? (
+          {canInvite && user.email ? (
             <button
               type="button"
               aria-label="Invite"

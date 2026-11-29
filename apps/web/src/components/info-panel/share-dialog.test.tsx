@@ -152,6 +152,15 @@ describe("ShareDialog", () => {
     expect(await screen.findByText("Copied!")).toBeTruthy();
   });
 
+  it("does not claim Copied! when the clipboard write fails", async () => {
+    const { writeText } = harness();
+    writeText.mockRejectedValueOnce(new Error("permission denied"));
+    renderDialog();
+    await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(await screen.findByText("Could not copy link")).toBeTruthy();
+    expect(screen.queryByText("Copied!")).toBeNull();
+  });
+
   it("never exposes the owner-only link in a non-owner response", async () => {
     const { writeText } = harness();
     // Editors get people/invites but no `link`, even when link mode is on.

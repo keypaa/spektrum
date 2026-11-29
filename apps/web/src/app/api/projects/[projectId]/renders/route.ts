@@ -60,7 +60,9 @@ export async function POST(
     if (!UUID_RE.test(projectId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const access = await requireProjectAccess(principal, projectId, "editor");
+    // Compile/PDF viewing are viewer capabilities (decision 3). The commit only
+    // persists an owner-scoped render row; it never mutates a document.
+    const access = await requireProjectAccess(principal, projectId, "viewer");
     const body: CommitRenderBody = commitRenderBodySchema.parse(await req.json());
     // Belt-and-braces barrier: runLocalCompile already flushes before the
     // compile, but a commit must never persist a render against stale text if

@@ -150,6 +150,8 @@ export interface EditorClientProps {
   user: { name: string; email?: string };
   /** Owner-only sharing management, from the project role at page load. */
   canManage?: boolean;
+  /** Owner/member principal may see the Invite button (decision 23). */
+  canInvite?: boolean;
   /** Optional presence placeholder; live awareness overrides it in a room. */
   participants?: Array<{ name: string; colour: string }>;
   /** Project is link-shared or has at least one member row (RSC-computed). */
@@ -174,6 +176,7 @@ export function EditorClient({
   initialRender = null,
   user,
   canManage = false,
+  canInvite = false,
   participants = [],
   collabEnabled,
   role,
@@ -254,6 +257,9 @@ export function EditorClient({
   const [chatPoppedOut, setChatPoppedOut] = useState(false);
   const [currentOverride, setCurrentOverride] = useState<string | null>(null);
   const [compileNotice, setCompileNotice] = useState<string | null>(null);
+  // A 4404 terminal close is a live role downgrade. Stay read-only until the
+  // refreshed RSC confirms the new role (or an explicit editor promotion).
+  const [collabDowngraded, setCollabDowngraded] = useState(false);
   const chatSlotRef = useRef<HTMLDivElement>(null);
   const chatDrag = useRef<{ startY: number; startHeight: number } | null>(null);
 
@@ -330,13 +336,22 @@ export function EditorClient({
   // binary previews keep the legacy autosave path unchanged.
   const collabMode =
     collabEnabled && activeDoc && canUseRoom(activeDoc) ? "collab" : "legacy";
-  const collabReadOnly = readOnly || role === "viewer";
+  const collabReadOnly = readOnly || role === "viewer" || collabDowngraded;
+  useEffect(() => {
+    // The refresh triggered below has landed: its RSC role is authoritative.
+    if (readOnly || role === "viewer") setCollabDowngraded(false);
+  }, [readOnly, role]);
   const collab = useCollabDocument({
     projectId: project.id,
     documentId: collabMode === "collab" ? (activeDoc?.id ?? "") : "",
     enabled: collabMode === "collab",
     readOnly: collabReadOnly,
     user: { name: user.name },
+    onClose: (event) => {
+      if (event.code !== 4404) return;
+      setCollabDowngraded(true);
+      router.refresh();
+    },
   });
   // Real awareness presence replaces the RSC placeholder when a room is live.
   const liveParticipants = useAwarenessParticipants(collab.awareness);
@@ -1319,6 +1334,7 @@ export function EditorClient({
           onDeleteThread={deleteThread}
           onRegenerateThread={regenerateThread}
           user={user}
+          canInvite={canInvite}
           onInvite={() => setShareOpen(true)}
           participants={visibleParticipants}
         />

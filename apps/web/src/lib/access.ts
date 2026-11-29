@@ -145,7 +145,13 @@ export function linkClaimsFromHeaders(requestHeaders: Headers): LinkClaims | nul
   return verifyLinkAccess(cookieValue(requestHeaders, LINK_ACCESS_COOKIE));
 }
 
-/** True only when verified claims match this project's current token hash. */
+/**
+ * True only when verified claims match this project's current token hash.
+ *
+ * Link cookies issued to a signed-in visitor embed a `userId`; they belong to
+ * that account alone, so a caller must supply the matching principal id. Guest
+ * cookies carry no userId and are accepted only when no id is supplied.
+ */
 export function linkClaimsMatchProject(
   claims: LinkClaims | null,
   project: {
@@ -154,8 +160,10 @@ export function linkClaimsMatchProject(
     shareTokenHash: string | null;
     deletedAt?: Date | null;
   },
+  options: { userId?: string } = {},
 ): boolean {
-  if (!claims || claims.userId !== undefined) return false;
+  if (!claims) return false;
+  if (claims.userId !== options.userId) return false;
   if (claims.projectId !== project.id) return false;
   if (project.deletedAt || project.generalAccess !== "link") return false;
   return hashMatches(claims.tokenHash, project.shareTokenHash);
@@ -224,13 +232,14 @@ export async function resolvePrincipal(headers: Headers): Promise<Principal | nu
   if (sessionUserId && !sessionUser) return null; // session without a user row
   if (sessionUser && !assertBanState(sessionUser, new Date()).ok) return null;
 
+  // A stale, rotated or foreign link cookie is ignored, never fatal: a valid
+  // Better Auth session still identifies the caller for every *other* project.
+  const sessionPrincipal: Principal | null = sessionUser
+    ? { kind: "user", id: sessionUser.id, role: sessionUser.role }
+    : null;
   const rawCookie = cookieValue(headers, LINK_ACCESS_COOKIE);
   const claims = verifyLinkAccess(rawCookie);
-  if (!claims) {
-    return sessionUser
-      ? { kind: "user", id: sessionUser.id, role: sessionUser.role }
-      : null;
-  }
+  if (!claims) return sessionPrincipal;
 
   const project = await loadLinkProject(claims.projectId);
   if (
@@ -239,14 +248,15 @@ export async function resolvePrincipal(headers: Headers): Promise<Principal | nu
     project.generalAccess !== "link" ||
     !hashMatches(claims.tokenHash, project.shareTokenHash)
   ) {
-    return null;
+    return sessionPrincipal;
   }
 
   if (claims.userId) {
     // A userId claim belongs to exactly one account: it is useless (and must
     // not be reusable) without that account's own session. The ban check above
-    // has already run for this user.
-    if (!sessionUser || sessionUser.id !== claims.userId) return null;
+    // has already run for this user. A mismatch leaves the session intact but
+    // grants no link role.
+    if (!sessionUser || sessionUser.id !== claims.userId) return sessionPrincipal;
     return {
       kind: "user",
       id: sessionUser.id,

@@ -40,6 +40,8 @@ export interface UseCollabDocumentOptions {
   readOnly: boolean;
   /** Identity published in awareness; a colour is derived when omitted. */
   user?: { name: string; colour?: string };
+  /** Terminal socket close (e.g. 4404 role downgrade) reported to the shell. */
+  onClose?: (event: { code: number; reason: string }) => void;
 }
 
 export interface CollabDocumentHandle {
@@ -129,12 +131,15 @@ export function useCollabDocument({
   enabled,
   readOnly,
   user,
+  onClose,
 }: UseCollabDocumentOptions): CollabDocumentHandle {
   const runtimeRef = useRef<Runtime | null>(null);
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const userRef = useRef(user);
   userRef.current = user;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [awareness, setAwareness] = useState<Awareness | null>(null);
   const [status, setStatus] = useState<CollabStatus>(
     enabled ? "reconnecting" : "offline",
@@ -202,7 +207,19 @@ export function useCollabDocument({
     };
     const onSync = (synced: boolean) =>
       setStatus(synced ? "connected" : "reconnecting");
-    const onClosed = () => setStatus("offline");
+    // y-websocket emits `closed` with [closeEvent, provider] only for terminal
+    // closes (4000-4999). Tests may pass the event directly; accept both.
+    const onClosed = (detail: unknown) => {
+      setStatus("offline");
+      const event = Array.isArray(detail) ? detail[0] : detail;
+      if (!event || typeof event !== "object") return;
+      const code = (event as { code?: unknown }).code;
+      if (typeof code !== "number") return;
+      onCloseRef.current?.({
+        code,
+        reason: String((event as { reason?: unknown }).reason ?? ""),
+      });
+    };
     provider.on("status", onStatus);
     provider.on("sync", onSync);
     provider.on("closed", onClosed);
