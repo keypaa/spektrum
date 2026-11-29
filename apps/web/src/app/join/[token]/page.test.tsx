@@ -30,8 +30,19 @@ vi.mock("@/auth/auth", () => ({
   auth: { api: { getSession: async () => state.session } },
 }));
 vi.mock("@spektrum/shared/rate-limit", () => ({
-  BUDGETS: { linkRedeem: { limit: 10, windowMs: 900_000 } },
+  BUDGETS: {
+    linkRedeem: { limit: 10, windowMs: 900_000 },
+    signup: { limit: 3, windowMs: 900_000 },
+  },
   consume: async () => ({ allowed: state.allowed, retryAfterMs: 1000 }),
+  // auth.ts needs this to construct the real Better Auth instance; a
+  // stateless stub keeps signup rate limiting out of this behavioural test.
+  redisSecondaryStorage: () => ({
+    get: async () => null,
+    set: async () => undefined,
+    delete: async () => undefined,
+    getAndDelete: async () => null,
+  }),
 }));
 
 import JoinPage from "./page";
@@ -157,4 +168,73 @@ describe("/join/[token]", () => {
     expect(markup).toContain("no longer valid");
     expect(state.redirects).toEqual([]);
   });
+
+  it("invitee signs up with bound email then joins", async () => {
+    const newEmail = "join-signup-" + crypto.randomUUID() + "@test.local";
+    const strangerEmail = "join-stranger-" + crypto.randomUUID() + "@test.local";
+    const invite = await createProjectInvite({
+      projectId: ids.project,
+      email: newEmail,
+      role: "editor",
+      createdBy: ids.owner,
+    });
+
+    // Use the REAL Better Auth API: its databaseHooks.user.create.before hook
+    // runs the real assertSignupAllowed + hasValidInvite, so this exercises
+    // the signup gate rather than a hand-inserted user row. Public signup is
+    // off, only the invite's bound address is admitted.
+    vi.stubEnv("ALLOW_PUBLIC_SIGNUP", "false");
+    const { auth: realAuth } = await vi.importActual<typeof import("@/auth/auth")>(
+      "@/auth/auth",
+    );
+    const password = "correct horse battery staple";
+    await expect(
+      realAuth.api.signUpEmail({
+        body: { email: strangerEmail, password, name: "Stranger" },
+      }),
+    ).rejects.toThrow(/invite_required/);
+
+    const signedUp = await realAuth.api.signUpEmail({
+      body: { email: newEmail, password, name: "Fresh Invitee" },
+    });
+    expect(signedUp).toBeTruthy();
+    const [created] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, newEmail))
+      .limit(1);
+    const newUserId = created!.id;
+
+    try {
+      state.session = {
+        user: { id: newUserId, email: newEmail, role: "member" },
+      };
+      expect(await visit(invite.token)).toBe(
+        "/u/" + ids.project + "?p=main.tex",
+      );
+
+      const [row] = await db
+        .select()
+        .from(projectInvites)
+        .where(eq(projectInvites.id, invite.invite.id));
+      expect(row!.acceptedAt).not.toBeNull();
+      expect(row!.acceptedUserId).toBe(newUserId);
+      expect(
+        await db
+          .select()
+          .from(projectMembers)
+          .where(
+            and(
+              eq(projectMembers.projectId, ids.project),
+              eq(projectMembers.userId, newUserId),
+            ),
+          ),
+      ).toMatchObject([{ role: "editor" }]);
+    } finally {
+      await db.delete(projectMembers).where(eq(projectMembers.userId, newUserId));
+      await db.delete(users).where(eq(users.id, newUserId));
+      await db.delete(projectInvites).where(eq(projectInvites.id, invite.invite.id));
+    }
+  });
+
 });
