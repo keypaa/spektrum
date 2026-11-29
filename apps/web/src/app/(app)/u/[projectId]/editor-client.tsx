@@ -103,6 +103,7 @@ import {
 } from "@spektrum/ui/icons";
 import { FileDropOverlay } from "@/components/upload/file-drop-overlay";
 import { parseOutline } from "@/lib/outline";
+import { setLatexCompletionDocuments } from "@/editor/latex-completions";
 
 // Monaco is browser-only; the dynamic import (ssr: false) must come from this
 // client component, not the RSC page.
@@ -271,6 +272,13 @@ export function EditorClient({
   loadedPathRef.current = loadedPath;
   const docsRef = useRef(docs);
   docsRef.current = docs;
+  // Completions read the current project's labels/macros from a stable
+  // module-level source (the Monaco provider outlives individual mounts).
+  useEffect(() => {
+    setLatexCompletionDocuments(
+      docs.map((doc) => ({ path: doc.path, content: doc.content ?? null })),
+    );
+  }, [docs]);
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
