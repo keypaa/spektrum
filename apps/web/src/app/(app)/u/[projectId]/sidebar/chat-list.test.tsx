@@ -35,11 +35,22 @@ function renderList(
     onRename: vi.fn(),
     onDelete: vi.fn(),
     onRegenerate: vi.fn(),
+    onSendTeamMessage: vi.fn(),
     ...overrides,
   };
   render(<ChatList {...props} />);
   return props;
 }
+
+const TEAM_MESSAGES = [
+  {
+    id: "m1",
+    authorName: "Ada Lovelace",
+    authorColour: "#e0567b",
+    body: "Ready for review.",
+    createdAt: "2026-11-29T10:00:00.000Z",
+  },
+];
 
 const rows = () =>
   screen.getAllByTestId(/^chat-row-/).map((node) => node.textContent);
@@ -121,6 +132,25 @@ describe("ChatList", () => {
       expect.objectContaining({ id: "t2" }),
       "Renamed chat",
     );
+  });
+
+  it("Team section hidden when <2 members", () => {
+    renderList({ teamChatEnabled: false, teamMessages: TEAM_MESSAGES });
+    expect(screen.queryByTestId("team-chat")).toBeNull();
+    expect(screen.queryByLabelText("Message team")).toBeNull();
+    expect(rows()).toEqual(["Newer chat", "Older chat"]);
+  });
+
+  it("shows the Team section beside AI threads for a multi-member project", () => {
+    const props = renderList({
+      teamChatEnabled: true,
+      teamMessages: TEAM_MESSAGES,
+      canPostTeamChat: true,
+    });
+    expect(screen.getByTestId("team-chat").textContent).toContain("Ready for review.");
+    expect(screen.getByLabelText("Message team")).toBeTruthy();
+    expect(rows()).toEqual(["Newer chat", "Older chat"]);
+    expect(props.onSendTeamMessage).toBeDefined();
   });
 
   it("asks for confirmation before deleting", async () => {

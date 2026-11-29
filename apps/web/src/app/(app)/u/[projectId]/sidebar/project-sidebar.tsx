@@ -25,6 +25,7 @@ import type { DocumentSummary, DocumentKind } from "@/lib/documents";
 import { matchHiddenFile } from "@/lib/hidden-files";
 import { FileRow } from "./file-row";
 import { ChatList, type ChatThreadSummary } from "./chat-list";
+import type { TeamChatMessage } from "./team-chat";
 import { AccountChip } from "./account-chip";
 import { Logo } from "./logo";
 import { ViewControlsMenu, type ViewVisibility } from "./view-controls";
@@ -60,6 +61,11 @@ export interface ProjectSidebarProps {
   onRenameThread(thread: ChatThreadSummary, title: string): void;
   onDeleteThread(thread: ChatThreadSummary): void;
   onRegenerateThread(thread: ChatThreadSummary): void;
+  teamChatEnabled?: boolean;
+  teamMessages?: TeamChatMessage[];
+  canPostTeamChat?: boolean;
+  teamBusy?: boolean;
+  onSendTeamMessage?: ((body: string) => void | Promise<void>) | undefined;
   user: { name: string; email?: string };
   /** Registered owner/member only — email alone does not grant sharing. */
   canInvite?: boolean;
@@ -113,6 +119,11 @@ export function ProjectSidebar({
   onRenameThread,
   onDeleteThread,
   onRegenerateThread,
+  teamChatEnabled = false,
+  teamMessages = [],
+  canPostTeamChat = false,
+  teamBusy = false,
+  onSendTeamMessage,
   user,
   canInvite = Boolean(user.email),
   onInvite,
@@ -315,7 +326,7 @@ export function ProjectSidebar({
         className="mt-1 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-4 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {activeSection === "chats" ? (
-          threads.length === 0 ? (
+          threads.length === 0 && !teamChatEnabled ? (
             <div className="flex flex-col items-center px-2 py-6 text-center text-sm text-text-editor-tertiary">
               No chats yet
             </div>
@@ -329,6 +340,11 @@ export function ProjectSidebar({
               onRename={onRenameThread}
               onDelete={onDeleteThread}
               onRegenerate={onRegenerateThread}
+              teamChatEnabled={teamChatEnabled}
+              teamMessages={teamMessages}
+              canPostTeamChat={canPostTeamChat}
+              teamBusy={teamBusy}
+              onSendTeamMessage={onSendTeamMessage}
             />
           )
         ) : visible.length === 0 && query ? (

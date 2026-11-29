@@ -1561,3 +1561,52 @@ describe("EditorClient formula preview", () => {
     ).toBeTruthy();
   });
 });
+
+
+describe("EditorClient contributor chat", () => {
+  const TEAM_MESSAGES = [
+    {
+      id: "m1",
+      authorName: "Ada Lovelace",
+      authorColour: "#e0567b",
+      body: "Ready for review.",
+      createdAt: "2026-11-29T10:00:00.000Z",
+    },
+  ];
+
+  it("fetches contributor messages and posts on Enter when team chat is enabled", async () => {
+    fetchStub.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/messages")) {
+        return init?.method === "POST"
+          ? new Response("{}", { status: 201 })
+          : new Response(JSON.stringify({ messages: TEAM_MESSAGES }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    renderShell({ teamChatEnabled: true, canPostTeamChat: true });
+    await userEvent.click(screen.getByRole("tab", { name: "Chats" }));
+
+    expect((await screen.findByTestId("team-message-m1")).textContent).toContain(
+      "Ready for review.",
+    );
+    const input = screen.getByLabelText("Message team");
+    await userEvent.type(input, "Thanks!{Enter}");
+    await waitFor(() => {
+      const post = fetchStub.mock.calls.find(
+        (call) => String(call[0]).includes("/messages") && call[1]?.method === "POST",
+      );
+      expect(post).toBeDefined();
+      expect(JSON.parse(String(post![1].body))).toEqual({ body: "Thanks!" });
+    });
+  });
+
+  it("never opens team chat for a solo project", async () => {
+    renderShell({ teamChatEnabled: false, canPostTeamChat: false });
+    await userEvent.click(screen.getByRole("tab", { name: "Chats" }));
+    expect(screen.queryByTestId("team-chat")).toBeNull();
+    expect(
+      fetchStub.mock.calls.some((call) => String(call[0]).includes("/messages")),
+    ).toBe(false);
+  });
+});
+

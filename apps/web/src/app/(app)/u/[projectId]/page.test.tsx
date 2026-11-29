@@ -18,6 +18,8 @@ const state = vi.hoisted(() => ({
   generalAccess: "link" as "link" | "invited",
   canShare: false,
   memberRows: [] as Array<{ userId: string }>,
+  teamContributors: 2,
+  canPostTeamChat: false,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -41,7 +43,14 @@ vi.mock("@/lib/access", async () => {
       if ((RANK[state.role] ?? 0) < (RANK[needed] ?? 0)) throw new ForbiddenError("project_access");
       return { principal, project: { id: PROJECT_ID, ownerId: "owner-1" }, role: state.role };
     },
-    requireProjectSharingAccess: async () => { throw new ForbiddenError("sharing"); },
+    requireProjectSharingAccess: async () => {
+      if (!state.canPostTeamChat) throw new ForbiddenError("sharing");
+      return {
+        principal: { kind: "user", id: "member-1", role: "member" },
+        project: { id: PROJECT_ID, ownerId: "owner-1" },
+        role: "member",
+      };
+    },
     isGuestPrincipal: (principal: { kind: string }) => principal.kind === "guest",
   };
 });
@@ -68,6 +77,9 @@ vi.mock("@/lib/documents", () => ({
 }));
 
 vi.mock("@/lib/render-store", () => ({ getLatestRenderForProject: vi.fn(async () => null) }));
+vi.mock("@/lib/team-chat", () => ({
+  countContributors: vi.fn(async () => state.teamContributors),
+}));
 vi.mock("@/auth/llm-key", () => ({ getLlmKeyStatus: vi.fn(async (id: string) => { state.keyStatusCalls.push(id); return { configured: false }; }) }));
 vi.mock("@spektrum/shared/env", async (io) => ({
   ...(await io<typeof import("@spektrum/shared/env")>()),
@@ -103,6 +115,8 @@ vi.mock("./editor-client", () => ({
     readOnly: boolean;
     collabEnabled: boolean;
     canInvite: boolean;
+    teamChatEnabled: boolean;
+    canPostTeamChat: boolean;
   }) => (
     <div
       data-testid="editor-client"
@@ -115,6 +129,8 @@ vi.mock("./editor-client", () => ({
       data-read-only={String(props.readOnly)}
       data-collab={String(props.collabEnabled)}
       data-can-invite={String(props.canInvite)}
+      data-team-enabled={String(props.teamChatEnabled)}
+      data-can-post-team={String(props.canPostTeamChat)}
     />
   ),
 }));
@@ -141,6 +157,8 @@ beforeEach(() => {
   state.generalAccess = "link";
   state.canShare = false;
   state.memberRows = [];
+  state.teamContributors = 2;
+  state.canPostTeamChat = false;
 });
 
 describe("EditorPage", () => {
@@ -234,5 +252,17 @@ describe("EditorPage", () => {
     state.principal = { kind: "user", id: "u1", role: "owner" };
     const markup = renderToStaticMarkup(await page());
     expect(markup).toContain('data-collab="false"');
+  });
+
+  it("RSC gates team chat on member count and registered membership", async () => {
+    state.teamContributors = 1;
+    expect(renderToStaticMarkup(await page())).toContain('data-team-enabled="false"');
+
+    state.teamContributors = 2;
+    expect(renderToStaticMarkup(await page())).toContain('data-team-enabled="true"');
+    expect(renderToStaticMarkup(await page())).toContain('data-can-post-team="false"');
+
+    state.canPostTeamChat = true;
+    expect(renderToStaticMarkup(await page())).toContain('data-can-post-team="true"');
   });
 });
