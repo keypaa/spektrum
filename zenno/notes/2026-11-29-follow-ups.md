@@ -185,3 +185,8 @@ planned together to avoid keybinding and layout conflicts — especially 1/3/9/1
 
 - 2026-11-30: A1 (room eligibility before auth) FIXED in commit c04a765 — eligibility now
   runs after resolvePrincipal + requireProjectAccess; anonymous callers get 401, not 400.
+
+- 2026-11-30: A2 (flushProject O(N)/transaction) FIXED in commit 566f8a0 — batched marker
+  lookup, per-row current-content compare, projection+touch in one transaction, no-op barrier
+  no longer bumps updated_at. Full gate 1456 passed / 9 skipped; deployed to
+  https://spektrum-olive.vercel.app (health ok).
