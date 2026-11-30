@@ -208,3 +208,29 @@ pill, 60 lines of the real `main.tex` rendered.
 - Worktrees preserved: `collab-sharing`, `plan-1-inline-ai`,
   `collab-reconnect-fix`.
 - Remaining known issues and ideas are in `2026-11-29-follow-ups.md`.
+
+---
+
+## 10. Compile died at PDF font embedding (`tcrm1095` / `term1095` not found)
+
+**Symptom:** documents using `siunitx` (e.g. `\sisetup{group-separator = {\,}}`)
+compiled all pages and embedded figures, then failed with
+`!pdfTeX error: /bin/busytex (file tcrm1095): Font tcrm1095 at 600 not found`
+and `Fatal error occurred, no output PDF file produced!`. The missing font name
+varied between compiles (`term1095`, `tcrm1095`).
+
+**Root cause:** `\,` in text mode resolves to the TS1 text-companion font. The
+engine ships `tcrm1095.tfm` but **no Type1 `.pfb`** for it; the Type1 fonts live
+in the **deferred `cm-super` bundle** (60 MB, 422 files), which was never mounted.
+pdfTeX fell back to rasterising a 600-dpi bitmap font, which the WASM engine
+cannot do. The 4,594 repeated `pdfTeX warning ... pdftex.map` lines were a
+separate font-map duplication issue, not the cause.
+
+**Fix:** `apps/web/src/lib/compile/wasm-engine.ts` now constructs the compiler
+after seeing the source and passes `eagerBundles: { pdflatex: ["cm-super"] }`
+when the document needs TS1 fonts (siunitx, textcomp, `\thinspace`, T1 fontenc).
+If the engine still reports a missing font, it rebuilds with cm-super and retries
+once. Tests in `wasm-engine-sdk.test.ts` pin all three paths.
+
+**Deploy:** `spektrum-omh7oy9hw`; verified on the affected project — status
+**Compiled**, PDF canvas rendered.
