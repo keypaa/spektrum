@@ -180,3 +180,8 @@ planned together to avoid keybinding and layout conflicts — especially 1/3/9/1
   - Compile status **Compiled** (TS1/cm-super font fix verified on the real document).
 - Not covered: real two-person typing/merge (automation cannot type into Monaco; needs two
   profiles), long-lived 300 s WS reconnect, real Upstash SSE limits, CSP `wss:` in a browser.
+
+## Follow-up progress
+
+- 2026-11-30: A1 (room eligibility before auth) FIXED in commit c04a765 — eligibility now
+  runs after resolvePrincipal + requireProjectAccess; anonymous callers get 401, not 400.
