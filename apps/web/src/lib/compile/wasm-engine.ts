@@ -167,6 +167,7 @@ type SiglumResult = {
 
 type SiglumCompilerLike = {
   init(): Promise<void>;
+  preloadBundles?(names: string[]): Promise<{ loaded: string[]; failed: string[] }>;
   compile(
     source: string,
     options: {
@@ -175,6 +176,21 @@ type SiglumCompilerLike = {
     },
   ): Promise<SiglumResult>;
 };
+
+/**
+ * TS1 (text companion) Type1 fonts ship in the deferred `cm-super` bundle.
+ * Documents that use siunitx, textcomp, `\thinspace` or T1 fontenc need it;
+ * without it pdfTeX falls back to a 600-dpi bitmap font the WASM engine
+ * cannot rasterise and the compile dies at the PDF font-embedding step.
+ */
+const TS1_FONT_BUNDLE = "cm-super";
+const MISSING_FONT_RE = /Font [A-Za-z0-9]+(?: at \d+)? not found/;
+
+function needsTs1Fonts(source: string): boolean {
+  return /\\usepackage(?:\[[^\]]*\])?\{siunitx\}|\\thinspace|textcomp|\\usepackage\[[^\]]*T1[^\]]*\]\{fontenc\}/.test(
+    source,
+  );
+}
 
 /** Shared mapping: the SDK result can be non-zero even when a PDF exists. */
 function toOutcome(result: SiglumResult, started: number): CompileOutcome {
@@ -206,6 +222,7 @@ export function createWasmEngine(options: WasmEngineOptions = {}): WasmEngineLik
   const assetOrigin = options.assetOrigin ?? ENGINE_ASSET_ORIGIN;
   const files = new Map<string, Uint8Array>();
   let compiler: SiglumCompilerLike | null = null;
+  let ts1Preloaded = false;
 
   return {
     async load() {
@@ -213,6 +230,7 @@ export function createWasmEngine(options: WasmEngineOptions = {}): WasmEngineLik
       const runtime = await sdk.resolveRuntime({ baseUrl: assetOrigin });
       compiler = new sdk.SiglumCompiler(runtime);
       await compiler.init();
+      ts1Preloaded = false;
     },
     async write(path, bytes) {
       files.set(path, bytes);
@@ -227,12 +245,23 @@ export function createWasmEngine(options: WasmEngineOptions = {}): WasmEngineLik
       }
       const started = Date.now();
       try {
+        const source = decoder.decode(main);
         // Omit `engine`: "auto" is not a supported SDK value and suppresses
         // the SDK's own detectEngine(source) call.
-        const result = await compiler.compile(decoder.decode(main), {
-          mainFile,
-          additionalFiles,
-        });
+        const compile = () =>
+          compiler!.compile(source, { mainFile, additionalFiles });
+        if (!ts1Preloaded && needsTs1Fonts(source)) {
+          ts1Preloaded = true;
+          await compiler.preloadBundles?.([TS1_FONT_BUNDLE]).catch(() => undefined);
+        }
+        let result = await compile();
+        // A missing TS1 Type1 font is only fatal on the first attempt; the
+        // deferred cm-super bundle supplies it, so retry once after preloading.
+        if (!result.success && !ts1Preloaded && MISSING_FONT_RE.test(result.log ?? "")) {
+          ts1Preloaded = true;
+          await compiler.preloadBundles?.([TS1_FONT_BUNDLE]).catch(() => undefined);
+          result = await compile();
+        }
         return toOutcome(result, started);
       } finally {
         files.clear();

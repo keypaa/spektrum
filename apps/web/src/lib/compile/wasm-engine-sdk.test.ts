@@ -7,6 +7,7 @@ const sdk = vi.hoisted(() => ({
   compilerCtor: vi.fn(),
   init: vi.fn(),
   compile: vi.fn(),
+  preloadBundles: vi.fn(),
 }));
 
 vi.mock("@siglum/engine", () => ({
@@ -20,6 +21,9 @@ vi.mock("@siglum/engine", () => ({
     }
     compile(...args: unknown[]): Promise<unknown> {
       return sdk.compile(...args);
+    }
+    preloadBundles(names: string[]): Promise<{ loaded: string[]; failed: string[] }> {
+      return sdk.preloadBundles(names);
     }
   },
 }));
@@ -175,6 +179,7 @@ beforeEach(() => {
   sdk.resolveRuntime.mockResolvedValue(runtime);
   sdk.init.mockResolvedValue(undefined);
   sdk.compile.mockResolvedValue(sdkResult(0));
+  sdk.preloadBundles.mockResolvedValue({ loaded: [], failed: [] });
 });
 
 afterEach(() => {
@@ -208,6 +213,54 @@ describe("createWasmEngine with the installed SDK", () => {
     expect(outcome.ok).toBe(true);
     expect(outcome.pdf).toEqual(new Uint8Array([0x25, 0x50, 0x44, 0x46]));
     expect(outcome.synctex).toEqual(new TextEncoder().encode("synctex bytes"));
+  });
+
+  it("preloads the cm-super font bundle for a siunitx document", async () => {
+    const engine = createWasmEngine();
+    await compileInBrowser(
+      {
+        files: {
+          "main.tex":
+            "\\documentclass{article}\\usepackage{siunitx}\\begin{document}Hi\\end{document}",
+        },
+        mainFile: "main.tex",
+      },
+      engine,
+    );
+
+    expect(sdk.preloadBundles).toHaveBeenCalledWith(["cm-super"]);
+    expect(sdk.compile).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries once with cm-super when the engine reports a missing TS1 font", async () => {
+    sdk.compile
+      .mockResolvedValueOnce({
+        ...sdkResult(1),
+        log: "!pdfTeX error: /bin/busytex (file tcrm1095): Font tcrm1095 at 600 not found\n",
+      })
+      .mockResolvedValueOnce(sdkResult(0));
+    const engine = createWasmEngine();
+    const outcome = await compileInBrowser(
+      {
+        files: {
+          "main.tex": "\\documentclass{article}\\begin{document}Hi\\end{document}",
+        },
+        mainFile: "main.tex",
+      },
+      engine,
+    );
+
+    expect(sdk.preloadBundles).toHaveBeenCalledWith(["cm-super"]);
+    expect(sdk.compile).toHaveBeenCalledTimes(2);
+    expect(outcome.ok).toBe(true);
+  });
+
+  it("does not preload cm-super for a plain document that compiles", async () => {
+    const engine = createWasmEngine();
+    await compileInBrowser(input, engine);
+
+    expect(sdk.preloadBundles).not.toHaveBeenCalled();
+    expect(sdk.compile).toHaveBeenCalledTimes(1);
   });
 
   it("maps a non-zero SDK exit code to ok:false with diagnostics", async () => {
