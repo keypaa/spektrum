@@ -423,14 +423,20 @@ export function EditorClient({
 
   // The RSC refresh (after a tab switch or a mutation) hands back the freshly
   // loaded document; adopt its content/baseline once it is the active path.
+  // A late refresh for a tab the user has already left must NOT clobber the
+  // newly active document: that was a real buffer/baseline corruption race
+  // (and the source of a timing-flaky test).
   useEffect(() => {
     if (!initialDocument) return;
+    if (initialDocument.path !== activePathRef.current) return;
     if (initialDocument.id !== loadedId) {
       setLoadedId(initialDocument.id);
-      setBuffer(initialDocument.content ?? "");
+      if (collabMode !== "collab") {
+        setBuffer(initialDocument.content ?? "");
+      }
       setBaseline(initialDocument.updatedAt);
     }
-  }, [initialDocument, loadedId]);
+  }, [initialDocument, loadedId, collabMode]);
 
   // Load the content of the active document. The RSC only ships the initial
   // document; switching tabs fetches the rest (spec §11.0: the DB is the

@@ -133,11 +133,7 @@ describe("member-project export", () => {
     });
     const selected = [
       {
-        id: (await db
-          .select({ id: projects.id })
-          .from(projects)
-          .where(eq(projects.ownerId, userId))
-          .limit(1))[0]!.id,
+        id: projectId,
         name: "Exp Project",
         folderId: null,
         createdAt: new Date(),
