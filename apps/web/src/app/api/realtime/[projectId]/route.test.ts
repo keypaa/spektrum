@@ -316,6 +316,7 @@ describe("GET /api/realtime/[projectId]", () => {
   });
 
   it("refuses rooms for blob-backed and binary documents", async () => {
+    getSessionMock.mockResolvedValue({ user: { id: OWNER, role: "owner" } });
     const [blob] = await db
       .insert(documents)
       .values({ projectId, path: "blob.tex", kind: "tex", content: null, blobKey: "p1/blob.tex" })
@@ -338,6 +339,16 @@ describe("GET /api/realtime/[projectId]", () => {
       // Keep this project's export fixture blob-free for the durability test.
       await db.delete(documents).where(inArray(documents.id, [blob!.id, image!.id]));
     }
+  });
+
+  it("checks access before document eligibility for an anonymous caller", async () => {
+    getSessionMock.mockResolvedValue(null);
+    const res = await GET(
+      new Request(`http://localhost/api/realtime/${projectId}?room=${projectId}:${documentId}`),
+      { params: Promise.resolve({ projectId }) } as Parameters<typeof GET>[1],
+    );
+    expect(res.status).toBe(401);
+    expect(upgradeMock).not.toHaveBeenCalled();
   });
 
   it("sync step 1 answers with stored state and a no-op step2 is not persisted", async () => {

@@ -409,13 +409,6 @@ export async function GET(request: Request, context: RouteContextShape): Promise
     }
 
     const documentId = parts[1]!;
-    // The room name is client-supplied: never let a blob-backed or binary
-    // document open a Yjs room (decision 21).
-    const document = await getDocumentByIdForProject(projectId, documentId);
-    if (!document || !canUseRoom(document)) {
-      return new Response("ineligible room", { status: 400 });
-    }
-
     const limited = await consume(`ws-connect:${trustedHop(request.headers)}`, BUDGETS.wsConnect);
     if (!limited.allowed) {
       return new Response("too many requests", {
@@ -425,6 +418,13 @@ export async function GET(request: Request, context: RouteContextShape): Promise
     }
     const principal = await resolvePrincipal(request.headers);
     const access = await requireProjectAccess(principal, projectId, "viewer");
+    // The room name is client-supplied: never let a blob-backed or binary
+    // document open a Yjs room (decision 21). Checked only after access is
+    // proven, so an unauthenticated caller cannot probe document eligibility.
+    const document = await getDocumentByIdForProject(projectId, documentId);
+    if (!document || !canUseRoom(document)) {
+      return new Response("ineligible room", { status: 400 });
+    }
     // Stored verbatim: the session/link cookie is re-parsed on each heartbeat.
     const cookieHeader = request.headers.get("cookie") ?? "";
 
