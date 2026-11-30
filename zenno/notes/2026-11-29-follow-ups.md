@@ -190,3 +190,9 @@ planned together to avoid keybinding and layout conflicts — especially 1/3/9/1
   lookup, per-row current-content compare, projection+touch in one transaction, no-op barrier
   no longer bumps updated_at. Full gate 1456 passed / 9 skipped; deployed to
   https://spektrum-olive.vercel.app (health ok).
+
+- 2026-11-30: Flaky tests FIXED in commit f142706 — (a) editor-client: a late RSC refresh
+  for a tab the user already left no longer clobbers the active tab's buffer/baseline
+  (real bug, 8/8 focused runs green); (b) build-export: the "already-listed" test now
+  uses the deterministic `projectId` instead of an unordered `.limit(1)` pick. Two
+  consecutive full gates green (1456 passed / 9 skipped); deployed; health ok.
