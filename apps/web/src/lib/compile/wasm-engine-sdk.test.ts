@@ -194,7 +194,7 @@ describe("createWasmEngine with the installed SDK", () => {
     expect(sdk.resolveRuntime).toHaveBeenCalledWith({
       baseUrl: "https://packages.siglum.org",
     });
-    expect(sdk.compilerCtor).toHaveBeenCalledWith(runtime);
+    expect(sdk.compilerCtor).toHaveBeenCalledWith(expect.objectContaining(runtime));
     expect(sdk.init).toHaveBeenCalledTimes(1);
     expect(sdk.compile).toHaveBeenCalledTimes(1);
     const [source, options] = sdk.compile.mock.calls[0]! as [
@@ -228,7 +228,9 @@ describe("createWasmEngine with the installed SDK", () => {
       engine,
     );
 
-    expect(sdk.preloadBundles).toHaveBeenCalledWith(["cm-super"]);
+    expect(sdk.compilerCtor).toHaveBeenCalledWith(
+      expect.objectContaining({ eagerBundles: { pdflatex: ["cm-super"] } }),
+    );
     expect(sdk.compile).toHaveBeenCalledTimes(1);
   });
 
@@ -250,7 +252,9 @@ describe("createWasmEngine with the installed SDK", () => {
       engine,
     );
 
-    expect(sdk.preloadBundles).toHaveBeenCalledWith(["cm-super"]);
+    expect(sdk.compilerCtor).toHaveBeenCalledWith(
+      expect.objectContaining({ eagerBundles: { pdflatex: ["cm-super"] } }),
+    );
     expect(sdk.compile).toHaveBeenCalledTimes(2);
     expect(outcome.ok).toBe(true);
   });
@@ -259,7 +263,7 @@ describe("createWasmEngine with the installed SDK", () => {
     const engine = createWasmEngine();
     await compileInBrowser(input, engine);
 
-    expect(sdk.preloadBundles).not.toHaveBeenCalled();
+    expect(sdk.compilerCtor).toHaveBeenCalledWith(expect.not.objectContaining({ eagerBundles: expect.anything() }));
     expect(sdk.compile).toHaveBeenCalledTimes(1);
   });
 

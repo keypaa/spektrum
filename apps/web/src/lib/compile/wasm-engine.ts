@@ -221,22 +221,34 @@ export type WasmEngineOptions = {
 export function createWasmEngine(options: WasmEngineOptions = {}): WasmEngineLike {
   const assetOrigin = options.assetOrigin ?? ENGINE_ASSET_ORIGIN;
   const files = new Map<string, Uint8Array>();
+  let sdk: typeof import("@siglum/engine") | null = null;
+  let runtime: Record<string, unknown> | null = null;
   let compiler: SiglumCompilerLike | null = null;
-  let ts1Preloaded = false;
+
+  const makeCompiler = (withTs1: boolean) => {
+    const base = { ...(runtime as object) };
+    compiler = new sdk!.SiglumCompiler(
+      withTs1 ? { ...base, eagerBundles: { pdflatex: [TS1_FONT_BUNDLE] } } : base,
+    );
+    return compiler;
+  };
 
   return {
     async load() {
-      const sdk = await import("@siglum/engine");
-      const runtime = await sdk.resolveRuntime({ baseUrl: assetOrigin });
-      compiler = new sdk.SiglumCompiler(runtime);
-      await compiler.init();
-      ts1Preloaded = false;
+      sdk = await import("@siglum/engine");
+      runtime = (await sdk.resolveRuntime({ baseUrl: assetOrigin })) as unknown as Record<
+        string,
+        unknown
+      >;
+      // The compiler is constructed on first run, once the source is known:
+      // TS1 documents need the deferred cm-super bundle mounted eagerly.
+      compiler = null;
     },
     async write(path, bytes) {
       files.set(path, bytes);
     },
     async run(mainFile) {
-      if (!compiler) throw new Error("WASM engine is not loaded");
+      if (!sdk || !runtime) throw new Error("WASM engine is not loaded");
       const main = files.get(mainFile);
       if (!main) throw new Error(`main file was not written: ${mainFile}`);
       const additionalFiles: Record<string, string | Uint8Array> = {};
@@ -246,20 +258,21 @@ export function createWasmEngine(options: WasmEngineOptions = {}): WasmEngineLik
       const started = Date.now();
       try {
         const source = decoder.decode(main);
+        const needsTs1 = needsTs1Fonts(source);
+        if (!compiler) {
+          makeCompiler(needsTs1);
+          await compiler!.init();
+        }
         // Omit `engine`: "auto" is not a supported SDK value and suppresses
         // the SDK's own detectEngine(source) call.
         const compile = () =>
           compiler!.compile(source, { mainFile, additionalFiles });
-        if (!ts1Preloaded && needsTs1Fonts(source)) {
-          ts1Preloaded = true;
-          await compiler.preloadBundles?.([TS1_FONT_BUNDLE]).catch(() => undefined);
-        }
         let result = await compile();
-        // A missing TS1 Type1 font is only fatal on the first attempt; the
-        // deferred cm-super bundle supplies it, so retry once after preloading.
-        if (!result.success && !ts1Preloaded && MISSING_FONT_RE.test(result.log ?? "")) {
-          ts1Preloaded = true;
-          await compiler.preloadBundles?.([TS1_FONT_BUNDLE]).catch(() => undefined);
+        // A missing TS1 Type1 font is only fatal on the first attempt; rebuild
+        // the compiler with cm-super mounted eagerly and retry once.
+        if (!result.success && !needsTs1 && MISSING_FONT_RE.test(result.log ?? "")) {
+          makeCompiler(true);
+          await compiler!.init();
           result = await compile();
         }
         return toOutcome(result, started);
