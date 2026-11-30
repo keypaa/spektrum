@@ -169,3 +169,14 @@ planned together to avoid keybinding and layout conflicts — especially 1/3/9/1
     in production again), or fix the suspected double-mount directly: remove
     `provider.destroy()` from cleanup when another effect has already replaced
     the instance, and never fall back to the RSC participants for "Here now".
+
+## Smoke test results (2026-11-30)
+
+- Two tabs on the same account (separate Yjs clients) both opened the link-mode project:
+  - Status pill absent (connected) on both; no "Reconnecting…" after reload.
+  - Document rendered (57 lines) on both.
+  - Presence avatars = 2 in each tab → awareness fan-out across clients works.
+  - `/share/<token>` redeemed and redirected to the editor with the link cookie set.
+  - Compile status **Compiled** (TS1/cm-super font fix verified on the real document).
+- Not covered: real two-person typing/merge (automation cannot type into Monaco; needs two
+  profiles), long-lived 300 s WS reconnect, real Upstash SSE limits, CSP `wss:` in a browser.
