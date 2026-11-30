@@ -6,7 +6,7 @@
 // compacted state and the marker that makes an inline document a Yjs room.
 // Compaction batches snapshots only — it never delays an update's insert.
 
-import { and, asc, eq, gt, lte } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte } from "drizzle-orm";
 import * as Y from "yjs";
 import { db } from "@spektrum/db";
 import { documents, yjsSnapshots, yjsUpdates } from "@spektrum/db/schema";
@@ -207,29 +207,41 @@ export async function flushProject(projectId: string): Promise<string> {
       id: documents.id,
       kind: documents.kind,
       blobKey: documents.blobKey,
-      content: documents.content,
     })
     .from(documents)
     .where(eq(documents.projectId, projectId));
-  for (const doc of docs) {
-    if (doc.blobKey != null || !TEXT_KINDS.includes(doc.kind)) continue;
-    await flushRoom(projectId, doc.id);
-
-    const [marker] = await db
+  const eligible = docs.filter(
+    (doc) => doc.blobKey == null && TEXT_KINDS.includes(doc.kind),
+  );
+  if (eligible.length > 0) {
+    // One batched marker lookup instead of a SELECT per document.
+    const markers = await db
       .select({ documentId: yjsSnapshots.documentId })
       .from(yjsSnapshots)
       .where(
         and(
           eq(yjsSnapshots.projectId, projectId),
-          eq(yjsSnapshots.documentId, doc.id),
+          inArray(
+            yjsSnapshots.documentId,
+            eligible.map((doc) => doc.id),
+          ),
         ),
-      )
-      .limit(1);
-    if (!marker) continue;
-
-    const text = await roomText(projectId, doc.id);
-    if (doc.content !== text) {
-      await projectDocumentContent(projectId, doc.id, text);
+      );
+    const marked = new Set(markers.map((row) => row.documentId));
+    for (const doc of eligible) {
+      if (!marked.has(doc.id)) continue;
+      await flushRoom(projectId, doc.id);
+      const text = await roomText(projectId, doc.id);
+      // Compare against the current row, not the pre-loop snapshot: another
+      // barrier may have projected this document already.
+      const [current] = await db
+        .select({ content: documents.content })
+        .from(documents)
+        .where(and(eq(documents.id, doc.id), eq(documents.projectId, projectId)))
+        .limit(1);
+      if (current && current.content !== text) {
+        await projectDocumentContent(projectId, doc.id, text);
+      }
     }
   }
   const final = await db

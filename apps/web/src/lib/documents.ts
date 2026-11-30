@@ -510,16 +510,19 @@ export async function projectDocumentContent(
   documentId: string,
   content: string,
 ): Promise<void> {
-  const updated = await db
-    .update(documents)
-    .set({ content, updatedAt: new Date() })
-    .where(and(eq(documents.id, documentId), eq(documents.projectId, projectId)))
-    .returning({ id: documents.id });
-  if (!updated[0]) return;
-  await db
-    .update(projects)
-    .set({ updatedAt: new Date() })
-    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)));
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(documents)
+      .set({ content, updatedAt: now })
+      .where(and(eq(documents.id, documentId), eq(documents.projectId, projectId)))
+      .returning({ id: documents.id });
+    if (!updated[0]) return;
+    await tx
+      .update(projects)
+      .set({ updatedAt: now })
+      .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)));
+  });
 }
 
 export async function renameDocument(

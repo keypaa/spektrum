@@ -167,6 +167,26 @@ describe("Yjs room persistence", () => {
     );
   });
 
+  it("flushProject does not bump projects.updated_at when nothing changed", async () => {
+    const doc = await insertDocument("same", null, "same.tex");
+    await loadRoom(projectId, doc.id);
+    await appendUpdate(projectId, doc.id, contentUpdate("+A"));
+    await flushProject(projectId);
+    const [before] = await db
+      .select({ updatedAt: projects.updatedAt })
+      .from(projects)
+      .where(eq(projects.id, projectId));
+    expect(before!.updatedAt).toBeInstanceOf(Date);
+
+    await flushProject(projectId);
+
+    const [after] = await db
+      .select({ updatedAt: projects.updatedAt })
+      .from(projects)
+      .where(eq(projects.id, projectId));
+    expect(after!.updatedAt.getTime()).toBe(before!.updatedAt.getTime());
+  });
+
   it("flushProject projects an uncompacted socket update into documents.content", async () => {
     const doc = await insertDocument("base", null, "barrier.tex");
     const room = await loadRoom(projectId, doc.id);
