@@ -196,3 +196,22 @@ planned together to avoid keybinding and layout conflicts — especially 1/3/9/1
   (real bug, 8/8 focused runs green); (b) build-export: the "already-listed" test now
   uses the deterministic `projectId` instead of an unordered `.limit(1)` pick. Two
   consecutive full gates green (1456 passed / 9 skipped); deployed; health ok.
+
+## Follow-up progress (2026-12-01)
+
+- Ctrl+K inline AI prompt SHIPPED. Design `zenno/specs/2026-12-01-ctrl-k-inline-ai-design.md`,
+  plan `zenno/plans/2026-12-01-ctrl-k-inline-ai.md`; implementation commits `0bb7aa7`,
+  `5733a1c`, `e4fba36`, `8964337`, `92b4b4a`, merged as `59a9a7d` and deployed to
+  `https://spektrum-olive.vercel.app` (`spektrum-qxj6lc4ef…`, health ok). Root cause:
+  Monaco's standalone keybinding service calls `stopPropagation()` on Ctrl+K chords, so
+  the shell's bubble-phase window listener never fired; fixed by capture-phase handling.
+  Full gate: 1468 passed / 10 skipped; typecheck, lint, webpack build clean. Production
+  browser probe confirmed: menu appears, hint reads "Press Ctrl K to ask AI", inline input
+  is focused, Enter sends into the existing thread and closes the menu.
+- New minor follow-ups from review (deliberately not folded in): Ctrl+F / Ctrl+S bubble-phase
+  handlers have the same Monaco-swallow weakness; inline prompt textarea does not auto-grow
+  on Shift+Enter; `closeInlineMenu` is recreated each render; Escape is handled both in the
+  textarea and the window capture listener.
+- Throwaway production accounts used for verification: `ctrlk-probe-1796128743921@example.com`
+  (blank project) and a `ctrlk-final-…@example.com` account, both with dummy LLM keys.
+  Safe to delete.
