@@ -154,6 +154,59 @@ describe("MonacoEditor selection", () => {
     expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(null);
   });
 
+  it("anchors the inline menu at the caret when opened with an empty selection", () => {
+    const onInlineMenuAnchor = vi.fn();
+    render(
+      <MonacoEditor {...props} inlineMenuOpen onInlineMenuAnchor={onInlineMenuAnchor} />,
+    );
+    const widget = state.editor!.addContentWidget.mock.calls[0]![0] as {
+      getDomNode(): HTMLElement;
+      getPosition(): { position: { lineNumber: number; column: number } } | null;
+    };
+
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 3, column: 5 } });
+      state.selectionHandler!({ selection: { isEmpty: () => true } });
+    });
+
+    expect(widget.getPosition()).toMatchObject({
+      position: { lineNumber: 3, column: 5 },
+    });
+    expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(widget.getDomNode());
+  });
+
+  it("hides the empty-selection anchor when the inline menu is closed", () => {
+    const onInlineMenuAnchor = vi.fn();
+    const view = render(
+      <MonacoEditor {...props} inlineMenuOpen onInlineMenuAnchor={onInlineMenuAnchor} />,
+    );
+    const widget = state.editor!.addContentWidget.mock.calls[0]![0] as {
+      getDomNode(): HTMLElement;
+      getPosition(): { position: { lineNumber: number; column: number } } | null;
+    };
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 3, column: 5 } });
+      state.selectionHandler!({ selection: { isEmpty: () => true } });
+    });
+    expect(widget.getPosition()).toMatchObject({
+      position: { lineNumber: 3, column: 5 },
+    });
+
+    view.rerender(
+      <MonacoEditor
+        {...props}
+        inlineMenuOpen={false}
+        onInlineMenuAnchor={onInlineMenuAnchor}
+      />,
+    );
+    act(() => {
+      state.selectionHandler!({ selection: { isEmpty: () => true } });
+    });
+
+    expect(widget.getPosition()).toBeNull();
+    expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(null);
+  });
+
   it("reports the full cursor position for the formula preview", () => {
     const onCursorPosition = vi.fn();
     render(<MonacoEditor {...props} onCursorPosition={onCursorPosition} />);
