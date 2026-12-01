@@ -57,6 +57,9 @@ export interface MonacoEditorProps {
   /** DOM node of the inline-menu content widget; null when the caret collapses.
    *  The shell portals its React overlay into this node. */
   onInlineMenuAnchor?(node: HTMLElement | null): void;
+  /** True while the inline AI menu is open. An empty caret then keeps the
+   *  widget anchored so the prompt row can sit at the cursor. */
+  inlineMenuOpen?: boolean;
   onReady?(): void;
   /** Right-click inside the editor (viewport coordinates). */
   onContextMenu?(point: { x: number; y: number }): void;
@@ -82,6 +85,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       onCursorPosition,
       onSelectionChange,
       onInlineMenuAnchor,
+      inlineMenuOpen = false,
       onReady,
       onContextMenu,
     },
@@ -107,6 +111,11 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       null,
     );
     const inlineWidgetRef = useRef<editor.IContentWidget | null>(null);
+    const lastCursorPositionRef = useRef<{ lineNumber: number; column: number } | null>(
+      null,
+    );
+    const inlineMenuOpenRef = useRef(inlineMenuOpen);
+    inlineMenuOpenRef.current = inlineMenuOpen;
     // Yjs rebinds and model swaps move the caret programmatically; those
     // cursor events must not drive the formula preview.
     const suppressCursorRef = useRef(0);
@@ -178,6 +187,10 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       inlineWidgetRef.current = inlineWidget;
 
       editor.onDidChangeCursorPosition((event) => {
+        lastCursorPositionRef.current = {
+          lineNumber: event.position.lineNumber,
+          column: event.position.column,
+        };
         onCursorChangeRef.current?.(event.position.lineNumber);
         if (suppressCursorRef.current === 0) {
           onCursorPositionRef.current?.({
@@ -189,10 +202,17 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       editor.onDidChangeCursorSelection((event) => {
         const selection = event.selection;
         if (selection.isEmpty()) {
-          inlinePositionRef.current = null;
-          inlineAnchorNode.style.display = "none";
+          if (inlineMenuOpenRef.current && lastCursorPositionRef.current) {
+            inlinePositionRef.current = lastCursorPositionRef.current;
+            inlineAnchorNode.style.display = "";
+            editor.layoutContentWidget(inlineWidget);
+            onInlineMenuAnchorRef.current?.(inlineAnchorNode);
+          } else {
+            inlinePositionRef.current = null;
+            inlineAnchorNode.style.display = "none";
+            onInlineMenuAnchorRef.current?.(null);
+          }
           onSelectionChangeRef.current?.(null);
-          onInlineMenuAnchorRef.current?.(null);
           return;
         }
         const start = selection.getStartPosition();
@@ -266,6 +286,28 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
     useEffect(() => {
       editorRef.current?.updateOptions({ readOnly });
     }, [readOnly]);
+
+    // Ctrl+K can open the menu without a fresh cursor event. Anchor the
+    // already-registered widget at the current caret in that case too.
+    useEffect(() => {
+      if (!inlineMenuOpen) return;
+      // A live selection already anchored the widget at its start; opening the
+      // menu must not jump it to the caret.
+      if (inlinePositionRef.current) return;
+      const editor = editorRef.current;
+      const widget = inlineWidgetRef.current;
+      if (!editor || !widget) return;
+      const node = widget.getDomNode();
+      const position = lastCursorPositionRef.current ?? editor.getPosition();
+      if (!position) return;
+      inlinePositionRef.current = {
+        lineNumber: position.lineNumber,
+        column: position.column,
+      };
+      node.style.display = "";
+      editor.layoutContentWidget(widget);
+      onInlineMenuAnchorRef.current?.(node);
+    }, [inlineMenuOpen]);
 
     // Apply preference changes without re-creating the editor.
     useEffect(() => {
