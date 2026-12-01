@@ -1149,6 +1149,29 @@ describe("EditorClient inline AI wiring", () => {
     expect(chat.send).not.toHaveBeenCalled();
   });
 
+  it("Ctrl+K survives a stopPropagation listener between the editor and window", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    // Monaco's standalone keybinding service stops propagation of the Ctrl+K
+    // chord prefix on the editor container before a bubble-phase window
+    // listener can see it. Reproduce that with a listener on body.
+    const stop = (event: KeyboardEvent) => event.stopPropagation();
+    document.body.addEventListener("keydown", stop);
+    try {
+      fireEvent.keyDown(screen.getByTestId("monaco-editor"), {
+        key: "k",
+        ctrlKey: true,
+        bubbles: true,
+      });
+      await waitFor(() =>
+        expect(state.composerProps?.presetPrompt).toMatchObject({ text: CTRL_K_PROMPT }),
+      );
+    } finally {
+      document.body.removeEventListener("keydown", stop);
+    }
+  });
+
   it("Proofread and Edit with AI send preset prompts with the selection", async () => {
     renderShell();
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();

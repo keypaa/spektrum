@@ -1055,6 +1055,10 @@ export function EditorClient({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        // Monaco's standalone keybinding service stops propagation of the
+        // Ctrl+K chord prefix on the editor container; capture it on window
+        // before that happens, and keep it from reaching the editor.
+        e.stopPropagation();
         if (!view.assistant) setView((current) => ({ ...current, assistant: true }));
         setComposerPreset((current) => ({
           text: CTRL_K_PROMPT,
@@ -1062,8 +1066,8 @@ export function EditorClient({
         }));
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [view.assistant]);
 
   // Cmd/Ctrl+S forces a save.
