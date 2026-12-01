@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import type { LineSelection } from "@/app/(app)/u/[projectId]/composer/use-chat";
 
 /** Prism's four inline actions, in the captured order (design §Goals). */
@@ -25,6 +25,13 @@ export interface InlineAiMenuProps {
   onComment(): void;
   onMoveTo(): void;
   onEdit(): void;
+  /** Controlled value of the inline prompt row. */
+  prompt: string;
+  onPromptChange(value: string): void;
+  onSend(text: string): void;
+  onClose(): void;
+  /** Lets the shell focus/select the row on repeated Ctrl+K. */
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
 }
 
 /**
@@ -38,8 +45,14 @@ export function InlineAiMenu({
   onComment,
   onMoveTo,
   onEdit,
+  prompt,
+  onPromptChange,
+  onSend,
+  onClose,
+  inputRef,
 }: InlineAiMenuProps): ReactElement {
   const disabled = !selection;
+  const trimmed = prompt.trim();
   const handlers = {
     Proofread: onProofread,
     Comment: onComment,
@@ -65,9 +78,42 @@ export function InlineAiMenu({
           {label}
         </button>
       ))}
-      <kbd className="ml-1 rounded border border-[color:var(--border-log)] px-1 text-[10px] text-text-editor-tertiary">
-        Ctrl K
-      </kbd>
+      <textarea
+        ref={inputRef}
+        aria-label="Ask AI inline"
+        data-testid="inline-ai-prompt"
+        rows={1}
+        value={prompt}
+        placeholder="Enter prompt to modify"
+        onChange={(event) => onPromptChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            onClose();
+            return;
+          }
+          if (event.key !== "Enter" || event.shiftKey) return;
+          event.preventDefault();
+          if (trimmed) onSend(trimmed);
+        }}
+        className="ml-1 w-48 resize-none rounded-md border border-[color:var(--border-log)] bg-bg-editor px-2 py-1 text-text-editor-primary outline-none placeholder:text-text-editor-tertiary"
+      />
+      <button
+        type="button"
+        aria-label="Send inline prompt"
+        disabled={trimmed === ""}
+        onClick={() => onSend(trimmed)}
+        className="whitespace-nowrap rounded-md px-2 py-1 hover:bg-nav-bg-hover disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        Send
+      </button>
+      {selection === null ? (
+        <span
+          data-testid="inline-ai-hint"
+          className="whitespace-nowrap px-1 text-[10px] text-text-editor-tertiary"
+        >
+          Press Ctrl K to ask AI
+        </span>
+      ) : null}
     </div>
   );
 }
