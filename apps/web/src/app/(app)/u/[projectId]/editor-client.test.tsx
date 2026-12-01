@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   monacoProps: null as Record<string, unknown> | null,
   revealRange: vi.fn(),
   revealRanges: vi.fn(),
+  focus: vi.fn(),
   composerProps: null as Record<string, unknown> | null,
   flush: vi.fn(async () => undefined),
   schedule: vi.fn(),
@@ -116,6 +117,7 @@ vi.mock("next/dynamic", () => ({
       useImperativeHandle(ref, () => ({
         revealRange: state.revealRange,
         revealRanges: state.revealRanges,
+        focus: state.focus,
         getValue: () => String(state.monacoProps?.value ?? ""),
         loadValue: state.loadValue,
         applyHunks: vi.fn(),
@@ -204,7 +206,6 @@ import {
   getLocalPdfBytes,
 } from "@/lib/compile-client";
 import {
-  CTRL_K_PROMPT,
   EDIT_SELECTION_PROMPT,
   PROOFREAD_PROMPT,
 } from "@/editor/inline-ai-menu";
@@ -1126,6 +1127,7 @@ describe("EditorClient inline AI wiring", () => {
   beforeEach(() => {
     state.selectionHandler = null;
     state.composerProps = null;
+    state.focus.mockClear();
     chat.send.mockClear();
     chat.reset.mockClear();
     fetchStub.mockImplementation(async () => new Response("{}", { status: 200 }));
@@ -1135,24 +1137,7 @@ describe("EditorClient inline AI wiring", () => {
     act(() => state.selectionHandler!({ startLine, endLine }));
   }
 
-  it("Ctrl+K focuses composer with preset prompt", async () => {
-    renderShell();
-    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
-
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-
-    await waitFor(() =>
-      expect(state.composerProps?.presetPrompt).toMatchObject({ text: CTRL_K_PROMPT }),
-    );
-    // The existing thread must survive: Ctrl+K is not "New chat".
-    expect(chat.reset).not.toHaveBeenCalled();
-    expect(chat.send).not.toHaveBeenCalled();
-  });
-
-  it("Ctrl+K survives a stopPropagation listener between the editor and window", async () => {
-    renderShell();
-    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
-
+  function pressCtrlK(): void {
     // Monaco's standalone keybinding service stops propagation of the Ctrl+K
     // chord prefix on the editor container before a bubble-phase window
     // listener can see it. Reproduce that with a listener on body.
@@ -1164,12 +1149,100 @@ describe("EditorClient inline AI wiring", () => {
         ctrlKey: true,
         bubbles: true,
       });
-      await waitFor(() =>
-        expect(state.composerProps?.presetPrompt).toMatchObject({ text: CTRL_K_PROMPT }),
-      );
     } finally {
       document.body.removeEventListener("keydown", stop);
     }
+  }
+
+  it("Ctrl+K opens the inline menu with a prompt row when the caret is collapsed", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+    expect(screen.getByTestId("inline-ai-hint")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByTestId("inline-ai-prompt"));
+    // The existing thread must survive: Ctrl+K is not "New chat".
+    expect(chat.reset).not.toHaveBeenCalled();
+    expect(chat.send).not.toHaveBeenCalled();
+  });
+
+  it("inline prompt with no selection pins the whole active file", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+    const input = screen.getByTestId("inline-ai-prompt");
+    fireEvent.change(input, { target: { value: "rewrite this line" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(chat.send).toHaveBeenCalledWith(
+      "rewrite this line",
+      "Medium",
+      ["main.tex"],
+      "rewrite this line",
+      undefined,
+    );
+    expect(screen.queryByTestId("inline-ai-menu")).toBeNull();
+  });
+
+  it("inline prompt with a selection pins the path and range", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(4, 9);
+
+    pressCtrlK();
+    const input = screen.getByTestId("inline-ai-prompt");
+    fireEvent.change(input, { target: { value: "shorten" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(chat.send).toHaveBeenCalledTimes(1);
+    expect(chat.send.mock.calls[0]?.[4]).toMatchObject({
+      path: "main.tex",
+      startLine: 4,
+      endLine: 9,
+    });
+  });
+
+  it("repeated Ctrl+K focuses and selects the inline prompt", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+    const input = screen.getByTestId("inline-ai-prompt") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "keep me" } });
+    input.blur();
+    expect(document.activeElement).not.toBe(input);
+
+    pressCtrlK();
+
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
+    expect(input.value).toBe("keep me");
+  });
+
+  it("Escape closes the inline menu and returns focus to Monaco", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByTestId("inline-ai-menu")).toBeNull();
+    expect(state.focus).toHaveBeenCalled();
+  });
+
+  it("Ctrl+K survives a stopPropagation listener between the editor and window", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
   });
 
   it("Proofread and Edit with AI send preset prompts with the selection", async () => {

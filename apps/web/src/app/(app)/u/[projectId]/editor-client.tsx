@@ -55,7 +55,6 @@ import {
 import { DiffWidget } from "./composer/diff-widget";
 import { structuredPatch } from "@spektrum/shared/ai/diff";
 import {
-  CTRL_K_PROMPT,
   EDIT_SELECTION_PROMPT,
   InlineAiMenu,
   PROOFREAD_PROMPT,
@@ -273,12 +272,11 @@ export function EditorClient({
   // The Monaco content widget hands us its DOM node; the React menu is
   // portalled into it so the overlay follows the cursor across Yjs rebinds.
   const [inlineAnchorNode, setInlineAnchorNode] = useState<HTMLElement | null>(null);
+  const [inlineMenuOpen, setInlineMenuOpen] = useState(false);
+  const [inlinePrompt, setInlinePrompt] = useState("");
+  const inlineInputRef = useRef<HTMLTextAreaElement>(null);
   const [moveToOpen, setMoveToOpen] = useState(false);
   const [comments, setComments] = useState<CommentRow[]>([]);
-  const [composerPreset, setComposerPreset] = useState<{
-    text: string;
-    token: number;
-  } | null>(null);
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<MonacoEditorHandle>(null);
   const baselineRef = useRef(baseline);
@@ -1049,7 +1047,7 @@ export function EditorClient({
       .catch(() => undefined);
   }, [renderStatus, activeDoc?.id, activePath, project.id, collabMode]);
 
-  // Ctrl+K presets the existing composer thread — never a new chat. The
+  // Ctrl+K opens the anchored inline prompt — never a new chat. The
   // conversation and any in-flight stream are left exactly as they are.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1060,15 +1058,20 @@ export function EditorClient({
         // before that happens, and keep it from reaching the editor.
         e.stopPropagation();
         if (!view.assistant) setView((current) => ({ ...current, assistant: true }));
-        setComposerPreset((current) => ({
-          text: CTRL_K_PROMPT,
-          token: (current?.token ?? 0) + 1,
-        }));
+        if (inlineMenuOpen) {
+          const input = inlineInputRef.current;
+          if (input) {
+            input.focus();
+            input.select();
+          }
+        } else {
+          setInlineMenuOpen(true);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [view.assistant]);
+  }, [view.assistant, inlineMenuOpen]);
 
   // Cmd/Ctrl+S forces a save.
   useEffect(() => {
@@ -1365,7 +1368,34 @@ export function EditorClient({
     setReviewingId(null);
   };
   // --- Inline AI menu actions (design §Goals) -----------------------------
-  const closeInlineMenu = () => setInlineAnchorNode(null);
+  const closeInlineMenu = () => {
+    setInlineAnchorNode(null);
+    setInlineMenuOpen(false);
+    setInlinePrompt("");
+  };
+
+  // Escape dismisses the overlay and hands typing back to Monaco. Capture
+  // phase so an in-editor handler cannot swallow it first.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !inlineMenuOpen) return;
+      e.preventDefault();
+      closeInlineMenu();
+      editorRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [inlineMenuOpen, closeInlineMenu]);
+
+  // The prompt is mounted in a portal, so focus it only once both the menu
+  // state and its anchored DOM node are in place.
+  useEffect(() => {
+    if (!inlineMenuOpen || !inlineAnchorNode) return;
+    const input = inlineInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [inlineMenuOpen, inlineAnchorNode]);
 
   // A selection reported just before a model swap still carries the old path.
   // Never apply an inline action to a file the editor no longer shows.
@@ -1385,6 +1415,17 @@ export function EditorClient({
     }
     closeInlineMenu();
     chat.send(prompt, "Medium", [target.path], displayText, target);
+  };
+
+  // A collapsed caret pins the whole active file; a live selection from
+  // another file is never used (activeSelection guards that case).
+  const sendInlinePrompt = (text: string): void => {
+    const target = activeSelection();
+    if (target) sendInline(text, text);
+    else if (activePathRef.current) {
+      chat.send(text, "Medium", [activePathRef.current], text, undefined);
+    }
+    closeInlineMenu();
   };
 
   const addComment = async (): Promise<void> => {
@@ -1675,7 +1716,6 @@ export function EditorClient({
               editorRef.current?.revealRange(range.startLine, range.endLine)
             }
             beforeSend={() => flushLegacy()}
-            presetPrompt={composerPreset}
           />
       </div>
     </div>
@@ -1879,6 +1919,7 @@ export function EditorClient({
               }}
               onContextMenu={(point) => setContextMenu(point)}
               onInlineMenuAnchor={setInlineAnchorNode}
+              inlineMenuOpen={inlineMenuOpen}
             />
           ) : null}
           {formula && !formulaDismissed && !preview ? (
@@ -1890,7 +1931,7 @@ export function EditorClient({
               />
             </div>
           ) : null}
-          {inlineAnchorNode && selection && aiEnabled && !preview
+          {inlineAnchorNode && aiEnabled && !preview
             ? createPortal(
                 <InlineAiMenu
                   selection={selection}
@@ -1901,6 +1942,11 @@ export function EditorClient({
                     setMoveToOpen(true);
                   }}
                   onEdit={() => sendInline(EDIT_SELECTION_PROMPT, "Edit selection")}
+                  prompt={inlinePrompt}
+                  onPromptChange={setInlinePrompt}
+                  onSend={sendInlinePrompt}
+                  onClose={closeInlineMenu}
+                  inputRef={inlineInputRef}
                 />,
                 inlineAnchorNode,
               )
