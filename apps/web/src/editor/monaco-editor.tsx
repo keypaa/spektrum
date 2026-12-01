@@ -291,6 +291,9 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
     // already-registered widget at the current caret in that case too.
     useEffect(() => {
       if (!inlineMenuOpen) return;
+      // A live selection already anchored the widget at its start; opening the
+      // menu must not jump it to the caret.
+      if (inlinePositionRef.current) return;
       const editor = editorRef.current;
       const widget = inlineWidgetRef.current;
       if (!editor || !widget) return;

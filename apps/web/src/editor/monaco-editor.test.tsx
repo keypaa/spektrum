@@ -175,6 +175,39 @@ describe("MonacoEditor selection", () => {
     expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(widget.getDomNode());
   });
 
+  it("keeps the selection anchor when the inline menu opens during a selection", () => {
+    const onInlineMenuAnchor = vi.fn();
+    const view = render(
+      <MonacoEditor {...props} onInlineMenuAnchor={onInlineMenuAnchor} />,
+    );
+    const widget = state.editor!.addContentWidget.mock.calls[0]![0] as {
+      getDomNode(): HTMLElement;
+      getPosition(): { position: { lineNumber: number; column: number } } | null;
+    };
+
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 3, column: 5 } });
+      state.selectionHandler!({
+        selection: {
+          isEmpty: () => false,
+          getStartPosition: () => ({ lineNumber: 7, column: 3 }),
+          getEndPosition: () => ({ lineNumber: 9, column: 4 }),
+        },
+      });
+    });
+    expect(widget.getPosition()).toMatchObject({
+      position: { lineNumber: 7, column: 3 },
+    });
+
+    view.rerender(
+      <MonacoEditor {...props} inlineMenuOpen onInlineMenuAnchor={onInlineMenuAnchor} />,
+    );
+
+    expect(widget.getPosition()).toMatchObject({
+      position: { lineNumber: 7, column: 3 },
+    });
+  });
+
   it("hides the empty-selection anchor when the inline menu is closed", () => {
     const onInlineMenuAnchor = vi.fn();
     const view = render(

@@ -269,6 +269,12 @@ export function EditorClient({
     startLine: number;
     endLine: number;
   } | null>(null);
+  // The composer chip is sticky across a caret click; the inline menu needs
+  // the live range instead, because a collapsed caret means "whole file".
+  // The ref keeps event handlers from acting on a stale selection.
+  const [liveSelection, setLiveSelection] = useState<typeof selection>(null);
+  const liveSelectionRef = useRef(liveSelection);
+  liveSelectionRef.current = liveSelection;
   // The Monaco content widget hands us its DOM node; the React menu is
   // portalled into it so the overlay follows the cursor across Yjs rebinds.
   const [inlineAnchorNode, setInlineAnchorNode] = useState<HTMLElement | null>(null);
@@ -1398,9 +1404,12 @@ export function EditorClient({
   }, [inlineMenuOpen, inlineAnchorNode]);
 
   // A selection reported just before a model swap still carries the old path.
-  // Never apply an inline action to a file the editor no longer shows.
-  const activeSelection = () =>
-    selection && selection.path === activePathRef.current ? selection : null;
+  // Never apply an inline action to a file the editor no longer shows, and
+  // never fall back to the sticky composer chip after the caret collapsed.
+  const activeSelection = () => {
+    const current = liveSelectionRef.current;
+    return current && current.path === activePathRef.current ? current : null;
+  };
 
   const selectedText = (range: { startLine: number; endLine: number }): string => {
     const lines = (editorRef.current?.getValue() ?? bufferRef.current).split("\n");
@@ -1912,9 +1921,13 @@ export function EditorClient({
               onCursorChange={onCursor}
               onCursorPosition={onFormulaCursor}
               onSelectionChange={(range) => {
-                // An empty selection is just a cursor click: keep the chip.
+                // An empty selection is just a cursor click: keep the chip,
+                // but the inline menu must drop its stale line range.
                 if (range && activePath) {
                   setSelection({ path: activePath, ...range });
+                  setLiveSelection({ path: activePath, ...range });
+                } else if (!range) {
+                  setLiveSelection(null);
                 }
               }}
               onContextMenu={(point) => setContextMenu(point)}
@@ -1934,7 +1947,7 @@ export function EditorClient({
           {inlineAnchorNode && aiEnabled && !preview
             ? createPortal(
                 <InlineAiMenu
-                  selection={selection}
+                  selection={liveSelection}
                   onProofread={() => sendInline(PROOFREAD_PROMPT, "Proofread selection")}
                   onComment={() => void addComment()}
                   onMoveTo={() => {

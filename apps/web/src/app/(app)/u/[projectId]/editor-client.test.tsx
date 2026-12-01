@@ -1205,6 +1205,28 @@ describe("EditorClient inline AI wiring", () => {
     });
   });
 
+  it("collapsing a selection clears the inline pin but keeps the composer chip", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(4, 9);
+    // A caret click clears Monaco's live selection; the composer chip stays.
+    act(() => state.selectionHandler!(null));
+    expect(state.composerProps?.selection).toMatchObject({
+      path: "main.tex",
+      startLine: 4,
+      endLine: 9,
+    });
+
+    pressCtrlK();
+    expect(screen.getByTestId("inline-ai-hint")).toBeTruthy();
+    const input = screen.getByTestId("inline-ai-prompt");
+    fireEvent.change(input, { target: { value: "rewrite this line" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(chat.send).toHaveBeenCalledTimes(1);
+    expect(chat.send.mock.calls[0]?.[4]).toBeUndefined();
+  });
+
   it("repeated Ctrl+K focuses and selects the inline prompt", async () => {
     renderShell();
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();

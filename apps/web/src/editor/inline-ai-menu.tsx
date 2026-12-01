@@ -15,8 +15,6 @@ export const PROOFREAD_PROMPT =
   "Proofread the selected text. List concrete corrections and explain each one briefly; do not edit the file yourself.";
 export const EDIT_SELECTION_PROMPT =
   "Edit the selected text for clarity, correctness and LaTeX style. Propose a diff with the revised text.";
-/** Ctrl+K only presets the existing composer — it never starts a new thread. */
-export const CTRL_K_PROMPT = "What would you like to change in this document?";
 
 export interface InlineAiMenuProps {
   /** Null when the caret is collapsed; every action then stays disabled. */
@@ -91,6 +89,8 @@ export function InlineAiMenu({
             onClose();
             return;
           }
+          // An IME confirmation also arrives as Enter; never send mid-composition.
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.key !== "Enter" || event.shiftKey) return;
           event.preventDefault();
           if (trimmed) onSend(trimmed);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -97,6 +97,23 @@ describe("InlineAiMenu", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send inline prompt" }));
     expect(callbacks.onSend).toHaveBeenCalledTimes(2);
     expect(callbacks.onSend).toHaveBeenLastCalledWith("fix this");
+  });
+
+  it("Enter during IME composition does not send", () => {
+    const callbacks = actions();
+    render(<InlineAiMenu selection={selection} {...callbacks} prompt="  fix this  " />);
+    const input = screen.getByTestId("inline-ai-prompt");
+
+    const composing = createEvent.keyDown(input, { key: "Enter" });
+    Object.defineProperty(composing, "isComposing", { value: true });
+    fireEvent(input, composing);
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });
+    expect(callbacks.onSend).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(callbacks.onSend).toHaveBeenCalledWith("fix this");
   });
 
   it("empty prompt cannot be sent and Escape closes", () => {
