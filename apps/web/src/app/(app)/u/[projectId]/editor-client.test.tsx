@@ -1161,11 +1161,25 @@ describe("EditorClient inline AI wiring", () => {
     pressCtrlK();
 
     expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
-    expect(screen.getByTestId("inline-ai-hint")).toBeTruthy();
+    expect(state.monacoProps?.showEmptyLineHint).toBe(true);
     expect(document.activeElement).toBe(screen.getByTestId("inline-ai-prompt"));
     // The existing thread must survive: Ctrl+K is not "New chat".
     expect(chat.reset).not.toHaveBeenCalled();
     expect(chat.send).not.toHaveBeenCalled();
+  });
+
+  it("empty-line hint is disabled without AI", async () => {
+    renderShell({ aiEnabled: false });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(state.monacoProps?.showEmptyLineHint).toBe(false);
+  });
+
+  it("inline menu no longer renders the hint", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    pressCtrlK();
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+    expect(screen.queryByTestId("inline-ai-hint")).toBeNull();
   });
 
   it("inline prompt with no selection pins the whole active file", async () => {
@@ -1218,7 +1232,7 @@ describe("EditorClient inline AI wiring", () => {
     });
 
     pressCtrlK();
-    expect(screen.getByTestId("inline-ai-hint")).toBeTruthy();
+    expect(screen.queryByTestId("inline-ai-hint")).toBeNull();
     const input = screen.getByTestId("inline-ai-prompt");
     fireEvent.change(input, { target: { value: "rewrite this line" } });
     fireEvent.keyDown(input, { key: "Enter" });

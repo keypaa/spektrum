@@ -1933,6 +1933,7 @@ export function EditorClient({
               onContextMenu={(point) => setContextMenu(point)}
               onInlineMenuAnchor={setInlineAnchorNode}
               inlineMenuOpen={inlineMenuOpen}
+              showEmptyLineHint={aiEnabled && !preview}
             />
           ) : null}
           {formula && !formulaDismissed && !preview ? (
