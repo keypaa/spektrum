@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFERENCES } from "@spektrum/shared/preferences";
 
 const state = vi.hoisted(() => ({
-  model: null as null | { pushEditOperations: ReturnType<typeof vi.fn> },
+  model: null as null | {
+    pushEditOperations: ReturnType<typeof vi.fn>;
+    getLineContent: ReturnType<typeof vi.fn>;
+  },
   editor: null as null | {
     updateOptions: ReturnType<typeof vi.fn>;
     revealLineInCenter: ReturnType<typeof vi.fn>;
@@ -14,6 +17,11 @@ const state = vi.hoisted(() => ({
     addContentWidget: ReturnType<typeof vi.fn>;
     removeContentWidget: ReturnType<typeof vi.fn>;
     layoutContentWidget: ReturnType<typeof vi.fn>;
+    getPosition: ReturnType<typeof vi.fn>;
+  },
+  decorations: null as null | {
+    set: ReturnType<typeof vi.fn>;
+    clear: ReturnType<typeof vi.fn>;
   },
   selectionHandler: null as null | ((event: unknown) => void),
   cursorHandler: null as null | ((event: unknown) => void),
@@ -25,6 +33,7 @@ vi.mock("@/editor/monaco-environment", () => {
     getValue: vi.fn(() => "a\nb\nc\n"),
     getFullModelRange: vi.fn(() => ({ startLineNumber: 1 })),
     pushEditOperations: vi.fn(),
+    getLineContent: vi.fn(() => ""),
     getPositionAt: vi.fn((pos: { lineNumber: number }) => ({
       lineNumber: pos.lineNumber,
     })),
@@ -42,6 +51,11 @@ vi.mock("@/editor/monaco-environment", () => {
     onDidChangeCursorSelection: vi.fn((handler: (event: unknown) => void) => {
       state.selectionHandler = handler;
       return { dispose: vi.fn() };
+    }),
+    createDecorationsCollection: vi.fn(() => {
+      const collection = { set: vi.fn(), clear: vi.fn() };
+      state.decorations = collection;
+      return collection;
     }),
     addContentWidget: vi.fn(),
     removeContentWidget: vi.fn(),
@@ -353,5 +367,62 @@ describe("MonacoEditor handle", () => {
     expect(model.pushEditOperations).toHaveBeenCalled();
     expect(model.pushEditOperations.mock.calls[0]![1][0].text).toBe("a\nB\nc\n");
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("MonacoEditor empty-line hint", () => {
+  const props = {
+    path: "main.tex",
+    value: "a\nb\nc\n",
+    language: "latex",
+    theme: "crixet" as const,
+    preferences: DEFAULT_PREFERENCES,
+    onChange: vi.fn(),
+  };
+
+  it("shows the grey Ctrl+K hint on an empty line when enabled", () => {
+    render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("");
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 2, column: 1 } });
+    });
+
+    const set = state.decorations!.set;
+    expect(set).toHaveBeenCalled();
+    const decoration = set.mock.calls.at(-1)![0][0];
+    expect(decoration.options.after).toEqual({
+      content: "Press ctrl K to ask AI",
+      inlineClassName: "spektrum-ghost-hint",
+    });
+    expect(decoration.range).toMatchObject({
+      startLineNumber: 2,
+      endLineNumber: 2,
+    });
+  });
+
+  it("hides the hint on a non-empty line and when disabled", () => {
+    const view = render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("\\documentclass");
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 2, column: 1 } });
+    });
+    expect(state.decorations!.clear).toHaveBeenCalled();
+
+    const clearCount = state.decorations!.clear.mock.calls.length;
+    view.rerender(<MonacoEditor {...props} showEmptyLineHint={false} />);
+    expect(state.decorations!.clear.mock.calls.length).toBeGreaterThan(clearCount);
+  });
+
+  it("clears the hint across a model swap", () => {
+    const view = render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("");
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 2, column: 1 } });
+    });
+    expect(state.decorations!.set).toHaveBeenCalled();
+
+    const clearCount = state.decorations!.clear.mock.calls.length;
+    view.rerender(<MonacoEditor {...props} path="other.tex" showEmptyLineHint />);
+    expect(state.decorations!.clear.mock.calls.length).toBeGreaterThan(clearCount);
   });
 });

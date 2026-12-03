@@ -6,7 +6,7 @@
 // through `editor.updateOptions`; value changes through the imperative handle,
 // never through re-creation.
 
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import type { editor } from "monaco-editor";
 import type { Preferences } from "@spektrum/shared/preferences";
 import { applyHunks as applyHunksToText, type DiffHunk } from "@spektrum/shared/ai/diff";
@@ -38,6 +38,8 @@ export interface MonacoEditorHandle {
   getEditor(): editor.IStandaloneCodeEditor | null;
 }
 
+const GHOST_HINT = "Press ctrl K to ask AI";
+
 export interface MonacoEditorProps {
   path: string;
   value: string;
@@ -60,6 +62,8 @@ export interface MonacoEditorProps {
   /** True while the inline AI menu is open. An empty caret then keeps the
    *  widget anchored so the prompt row can sit at the cursor. */
   inlineMenuOpen?: boolean;
+  /** Show the grey Ctrl+K hint as injected text on the caret's empty line. */
+  showEmptyLineHint?: boolean;
   onReady?(): void;
   /** Right-click inside the editor (viewport coordinates). */
   onContextMenu?(point: { x: number; y: number }): void;
@@ -86,6 +90,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       onSelectionChange,
       onInlineMenuAnchor,
       inlineMenuOpen = false,
+      showEmptyLineHint = false,
       onReady,
       onContextMenu,
     },
@@ -116,6 +121,9 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
     );
     const inlineMenuOpenRef = useRef(inlineMenuOpen);
     inlineMenuOpenRef.current = inlineMenuOpen;
+    const showEmptyLineHintRef = useRef(showEmptyLineHint);
+    showEmptyLineHintRef.current = showEmptyLineHint;
+    const ghostHintRef = useRef<editor.IEditorDecorationsCollection | null>(null);
     // Yjs rebinds and model swaps move the caret programmatically; those
     // cursor events must not drive the formula preview.
     const suppressCursorRef = useRef(0);
@@ -123,6 +131,42 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
   // document, conflict recovery) — those must not schedule a save of content
   // the server already has.
   const applyingExternal = useRef(false);
+
+    // Injected text is editor-owned and auto-cleared on a model swap, so a
+    // single collection per mount (re-applied from current state) cannot be
+    // orphaned by Yjs rebinds. All inputs are refs, keeping this stable.
+    const updateGhostHint = useCallback(() => {
+      const editor = editorRef.current;
+      const collection = ghostHintRef.current;
+      if (!editor || !collection) return;
+      const model = editor.getModel();
+      const position = editor.getPosition() ?? lastCursorPositionRef.current;
+      if (
+        !showEmptyLineHintRef.current ||
+        !model ||
+        !position ||
+        model.getLineContent(position.lineNumber).trim() !== ""
+      ) {
+        collection.clear();
+        return;
+      }
+      collection.set([
+        {
+          range: {
+            startLineNumber: position.lineNumber,
+            startColumn: position.column,
+            endLineNumber: position.lineNumber,
+            endColumn: position.column,
+          },
+          options: {
+            after: {
+              content: GHOST_HINT,
+              inlineClassName: "spektrum-ghost-hint",
+            },
+          },
+        },
+      ]);
+    }, []);
 
     // Create the editor once; themes are registered by the environment setup.
     useEffect(() => {
@@ -138,6 +182,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
         createEditorOptions(preferences, theme === "crixet"),
       );
       editorRef.current = editor;
+      ghostHintRef.current = editor.createDecorationsCollection();
       // Suppress Monaco's own context menu; the app renders a custom one.
       editor.updateOptions({ contextmenu: false });
       const onContextMenuEvent = (e: MouseEvent) => {
@@ -163,6 +208,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       // published here (and on every path swap) rather than passed as a prop.
       setMonacoBindingTarget({ editor, model });
       editor.onDidChangeModelContent(() => {
+        updateGhostHint();
         if (applyingExternal.current) return;
         const current = editor.getModel();
         if (current) onChangeRef.current(current.getValue());
@@ -191,6 +237,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
           lineNumber: event.position.lineNumber,
           column: event.position.column,
         };
+        updateGhostHint();
         onCursorChangeRef.current?.(event.position.lineNumber);
         if (suppressCursorRef.current === 0) {
           onCursorPositionRef.current?.({
@@ -234,6 +281,8 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       return () => {
         el.removeEventListener("contextmenu", onContextMenuEvent);
         onInlineMenuAnchorRef.current?.(null);
+        ghostHintRef.current?.clear();
+        ghostHintRef.current = null;
         editor.removeContentWidget(inlineWidget);
         inlineWidgetRef.current = null;
         setMonacoBindingTarget(null);
@@ -272,6 +321,10 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
         suppressCursorRef.current--;
       }
       setMonacoBindingTarget({ editor, model });
+      // Monaco auto-clears an editor-owned collection on setModel; reset our
+      // bookkeeping and re-apply against the new model's empty-line state.
+      ghostHintRef.current?.clear();
+      updateGhostHint();
       const saved = viewStatesRef.current.get(path);
       if (saved) editor.restoreViewState(saved);
       // The widget survives the model swap; its anchor must be laid out again
@@ -308,6 +361,12 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       editor.layoutContentWidget(widget);
       onInlineMenuAnchorRef.current?.(node);
     }, [inlineMenuOpen]);
+
+    // The shell toggles the hint (AI availability / preview) without a caret
+    // event, so re-evaluate it when the flag changes.
+    useEffect(() => {
+      updateGhostHint();
+    }, [showEmptyLineHint, updateGhostHint]);
 
     // Apply preference changes without re-creating the editor.
     useEffect(() => {
