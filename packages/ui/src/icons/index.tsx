@@ -581,3 +581,13 @@ export function IconArrowRight({ size, className, ...rest }: IconProps) {
     </svg>
   );
 }
+
+/** Proofread action — an open eye with a centred pupil. */
+export function IconEye({ size, className, ...rest }: IconProps) {
+  return (
+    <svg {...base({ size, className, ...rest })}>
+      <ellipse cx="8" cy="8" rx="6" ry="3.5" />
+      <circle cx="8" cy="8" r="1.5" />
+    </svg>
+  );
+}
