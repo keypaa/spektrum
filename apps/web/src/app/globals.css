@@ -175,4 +175,6 @@
    text lives in the editor's view layer, so this must be a global rule. */
 .spektrum-ghost-hint {
   color: var(--text-editor-tertiary);
+  /* Placeholder, not typed text: dim it so it reads as a hint. */
+  opacity: 0.5;
 }

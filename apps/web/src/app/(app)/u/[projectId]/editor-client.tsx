@@ -1063,7 +1063,6 @@ export function EditorClient({
         // Ctrl+K chord prefix on the editor container; capture it on window
         // before that happens, and keep it from reaching the editor.
         e.stopPropagation();
-        if (!view.assistant) setView((current) => ({ ...current, assistant: true }));
         if (inlineMenuOpen) {
           const input = inlineInputRef.current;
           if (input) {
@@ -1077,7 +1076,7 @@ export function EditorClient({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [view.assistant, inlineMenuOpen]);
+  }, [inlineMenuOpen]);
 
   // Cmd/Ctrl+S forces a save.
   useEffect(() => {

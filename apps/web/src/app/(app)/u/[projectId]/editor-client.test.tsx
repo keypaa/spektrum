@@ -1168,6 +1168,19 @@ describe("EditorClient inline AI wiring", () => {
     expect(chat.send).not.toHaveBeenCalled();
   });
 
+  it("Ctrl+K does not open the chat panel", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Close chat" }));
+    expect(screen.queryByTestId("chat-panel")).toBeNull();
+
+    pressCtrlK();
+
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+    expect(screen.queryByTestId("chat-panel")).toBeNull();
+  });
+
   it("empty-line hint is disabled without AI", async () => {
     renderShell({ aiEnabled: false });
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
