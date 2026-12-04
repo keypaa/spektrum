@@ -224,10 +224,17 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
           return position
             ? {
                 position,
-                preference: [monaco.editor.ContentWidgetPositionPreference.BELOW],
+                // The card is tall; near the bottom it must flip above the
+                // caret instead of being clipped by the editor viewport.
+                preference: [
+                  monaco.editor.ContentWidgetPositionPreference.BELOW,
+                  monaco.editor.ContentWidgetPositionPreference.ABOVE,
+                ],
               }
             : null;
         },
+        // Let the card render outside the editor's overflow guard.
+        allowEditorOverflow: true,
       };
       editor.addContentWidget(inlineWidget);
       inlineWidgetRef.current = inlineWidget;
