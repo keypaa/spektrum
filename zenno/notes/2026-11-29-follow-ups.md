@@ -215,3 +215,12 @@ planned together to avoid keybinding and layout conflicts — especially 1/3/9/1
 - Throwaway production accounts used for verification: `ctrlk-probe-1796128743921@example.com`
   (blank project) and a `ctrlk-final-…@example.com` account, both with dummy LLM keys.
   Safe to delete.
+
+- 2026-12-04: Ctrl+K UI restyle SHIPPED. Design `zenno/specs/2026-12-03-ctrl-k-ui-design.md`,
+  plan `zenno/plans/2026-12-03-ctrl-k-ui-restyle.md`; merged as `de51f33`, ghost fix `0af4faa`,
+  deployed `spektrum-p3eeri7bv…` (health ok). Ghost text now renders on any empty line via a
+  collapsed Monaco injected-text decoration with `showIfCollapsed: true`; popup is a vertical
+  card (`w-72 flex-col`) with eye/chat/file/sparkle icons, 15px grey labels, separated Edit with
+  AI row + arrow, prompt row at bottom, and no embedded hint. Full gate 1480 passed / 9 skipped;
+  typecheck/lint/build clean. Production browser probe confirmed ghost text and card structure.
+  Throwaway verification account: `ctrlk-ui-…@example.com` (dummy LLM key); safe to delete.
