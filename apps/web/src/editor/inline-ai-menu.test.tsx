@@ -38,6 +38,12 @@ describe("InlineAiMenu", () => {
       "Move to file",
       "Edit with AI",
     ]);
+    // The first three rows carry a single label icon; Edit with AI has an
+    // extra arrow affordance (asserted in its own test).
+    for (const item of items.slice(0, 3)) {
+      expect(item.querySelectorAll("svg")).toHaveLength(1);
+    }
+    expect(items[3]!.querySelectorAll("svg").length).toBeGreaterThanOrEqual(1);
     await userEvent.click(screen.getByRole("menuitem", { name: "Proofread" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Comment" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Move to file" }));
@@ -63,10 +69,10 @@ describe("InlineAiMenu", () => {
     expect(EDIT_SELECTION_PROMPT).not.toBe(PROOFREAD_PROMPT);
   });
 
-  it("renders the inline prompt row and the collapsed-caret hint", () => {
+  it("renders the inline prompt row with no embedded hint", () => {
     const { rerender } = render(<InlineAiMenu selection={null} {...actions()} />);
     expect(screen.getByTestId("inline-ai-prompt")).toBeTruthy();
-    expect(screen.getByTestId("inline-ai-hint").textContent).toBe("Press Ctrl K to ask AI");
+    expect(screen.queryByTestId("inline-ai-hint")).toBeNull();
     for (const label of INLINE_MENU_ITEMS) {
       expect(
         (screen.getByRole("menuitem", { name: label }) as HTMLButtonElement).disabled,
@@ -80,6 +86,20 @@ describe("InlineAiMenu", () => {
         (screen.getByRole("menuitem", { name: label }) as HTMLButtonElement).disabled,
       ).toBe(false);
     }
+  });
+
+  it("popup has no embedded hint and uses a vertical card", () => {
+    render(<InlineAiMenu selection={selection} {...actions()} />);
+    expect(screen.queryByTestId("inline-ai-hint")).toBeNull();
+    expect(screen.getByTestId("inline-ai-menu").className).toContain("flex-col");
+  });
+
+  it("Edit with AI row has a separate arrow affordance", () => {
+    render(<InlineAiMenu selection={selection} {...actions()} />);
+    const item = screen.getByRole("menuitem", { name: "Edit with AI" });
+    const svgs = item.querySelectorAll("svg");
+    expect(svgs).toHaveLength(2);
+    expect([...svgs].some((svg) => svg.innerHTML.includes("M8 13V3"))).toBe(true);
   });
 
   it("Enter sends the trimmed prompt; Shift+Enter does not", () => {

@@ -3,9 +3,13 @@ import { createRef } from "react";
 import { act, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFERENCES } from "@spektrum/shared/preferences";
+import { monaco } from "@/editor/monaco-environment";
 
 const state = vi.hoisted(() => ({
-  model: null as null | { pushEditOperations: ReturnType<typeof vi.fn> },
+  model: null as null | {
+    pushEditOperations: ReturnType<typeof vi.fn>;
+    getLineContent: ReturnType<typeof vi.fn>;
+  },
   editor: null as null | {
     updateOptions: ReturnType<typeof vi.fn>;
     revealLineInCenter: ReturnType<typeof vi.fn>;
@@ -14,7 +18,13 @@ const state = vi.hoisted(() => ({
     addContentWidget: ReturnType<typeof vi.fn>;
     removeContentWidget: ReturnType<typeof vi.fn>;
     layoutContentWidget: ReturnType<typeof vi.fn>;
+    getPosition: ReturnType<typeof vi.fn>;
   },
+  decorations: null as null | {
+    set: ReturnType<typeof vi.fn>;
+    clear: ReturnType<typeof vi.fn>;
+  },
+  contentHandler: null as null | (() => void),
   selectionHandler: null as null | ((event: unknown) => void),
   cursorHandler: null as null | ((event: unknown) => void),
 }));
@@ -25,6 +35,7 @@ vi.mock("@/editor/monaco-environment", () => {
     getValue: vi.fn(() => "a\nb\nc\n"),
     getFullModelRange: vi.fn(() => ({ startLineNumber: 1 })),
     pushEditOperations: vi.fn(),
+    getLineContent: vi.fn(() => ""),
     getPositionAt: vi.fn((pos: { lineNumber: number }) => ({
       lineNumber: pos.lineNumber,
     })),
@@ -34,7 +45,10 @@ vi.mock("@/editor/monaco-environment", () => {
     setModel: vi.fn(),
     getModel: vi.fn(() => model),
     updateOptions: vi.fn(),
-    onDidChangeModelContent: vi.fn(() => ({ dispose: vi.fn() })),
+    onDidChangeModelContent: vi.fn((handler: () => void) => {
+      state.contentHandler = handler;
+      return { dispose: vi.fn() };
+    }),
     onDidChangeCursorPosition: vi.fn((handler: (event: unknown) => void) => {
       state.cursorHandler = handler;
       return { dispose: vi.fn() };
@@ -42,6 +56,11 @@ vi.mock("@/editor/monaco-environment", () => {
     onDidChangeCursorSelection: vi.fn((handler: (event: unknown) => void) => {
       state.selectionHandler = handler;
       return { dispose: vi.fn() };
+    }),
+    createDecorationsCollection: vi.fn(() => {
+      const collection = { set: vi.fn(), clear: vi.fn() };
+      state.decorations = collection;
+      return collection;
     }),
     addContentWidget: vi.fn(),
     removeContentWidget: vi.fn(),
@@ -68,7 +87,7 @@ vi.mock("@/editor/monaco-environment", () => {
         create: vi.fn(() => editor),
         createModel: vi.fn(() => model),
         setTheme: vi.fn(),
-        ContentWidgetPositionPreference: { BELOW: 1 },
+        ContentWidgetPositionPreference: { BELOW: 1, ABOVE: 2 },
       },
     },
     setupMonacoEnvironment: vi.fn(),
@@ -83,7 +102,12 @@ vi.mock("@/editor/options", () => ({ createEditorOptions: () => ({}) }));
 
 import { MonacoEditor, type MonacoEditorHandle } from "./monaco-editor";
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  vi.clearAllMocks();
+  // mockReturnValue survives clearAllMocks; reset the caret position so each
+  // test starts from the fallback path unless it opts into getPosition().
+  state.editor?.getPosition.mockReturnValue(null);
+});
 
 const HUNKS = [
   { oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ["-b", "+B"] },
@@ -152,6 +176,25 @@ describe("MonacoEditor selection", () => {
     });
     expect(widget.getPosition()).toBeNull();
     expect(onInlineMenuAnchor).toHaveBeenLastCalledWith(null);
+  });
+
+  it("lets the inline card flip above the caret and overflow the editor", () => {
+    render(<MonacoEditor {...props} inlineMenuOpen />);
+    const widget = state.editor!.addContentWidget.mock.calls[0]![0] as {
+      getPosition(): { preference: number[] } | null;
+      allowEditorOverflow?: boolean;
+    };
+
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 3, column: 5 } });
+      state.selectionHandler!({ selection: { isEmpty: () => true } });
+    });
+
+    expect(widget.getPosition()?.preference).toEqual([
+      monaco.editor.ContentWidgetPositionPreference.BELOW,
+      monaco.editor.ContentWidgetPositionPreference.ABOVE,
+    ]);
+    expect(widget.allowEditorOverflow).toBe(true);
   });
 
   it("anchors the inline menu at the caret when opened with an empty selection", () => {
@@ -353,5 +396,103 @@ describe("MonacoEditor handle", () => {
     expect(model.pushEditOperations).toHaveBeenCalled();
     expect(model.pushEditOperations.mock.calls[0]![1][0].text).toBe("a\nB\nc\n");
     expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("MonacoEditor empty-line hint", () => {
+  const props = {
+    path: "main.tex",
+    value: "a\nb\nc\n",
+    language: "latex",
+    theme: "crixet" as const,
+    preferences: DEFAULT_PREFERENCES,
+    onChange: vi.fn(),
+  };
+
+  it("shows the grey Ctrl+K hint on an empty line when enabled", () => {
+    render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("");
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 2, column: 1 } });
+    });
+
+    const set = state.decorations!.set;
+    expect(set).toHaveBeenCalled();
+    const decoration = set.mock.calls.at(-1)![0][0];
+    expect(decoration.options.after).toEqual({
+      content: "Press ctrl K to ask AI",
+      inlineClassName: "spektrum-ghost-hint",
+    });
+    expect(decoration.range).toMatchObject({
+      startLineNumber: 2,
+      endLineNumber: 2,
+    });
+  });
+
+  it("hides the hint on a non-empty line and when disabled", () => {
+    const view = render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("\\documentclass");
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 2, column: 1 } });
+    });
+    expect(state.decorations!.clear).toHaveBeenCalled();
+
+    const clearCount = state.decorations!.clear.mock.calls.length;
+    view.rerender(<MonacoEditor {...props} showEmptyLineHint={false} />);
+    expect(state.decorations!.clear.mock.calls.length).toBeGreaterThan(clearCount);
+  });
+
+  it("clears and re-applies the hint on the new caret line across a model swap", () => {
+    // A realistic editor position: after the swap the hint must follow the
+    // editor's caret, not the line from the pre-swap cursor event.
+    state.editor!.getPosition.mockReturnValue({ lineNumber: 4, column: 1 });
+    const view = render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("");
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 2, column: 1 } });
+    });
+    expect(state.decorations!.set).toHaveBeenCalled();
+
+    const clearCount = state.decorations!.clear.mock.calls.length;
+    view.rerender(<MonacoEditor {...props} path="other.tex" showEmptyLineHint />);
+    expect(state.decorations!.clear.mock.calls.length).toBeGreaterThan(clearCount);
+
+    const decoration = state.decorations!.set.mock.calls.at(-1)![0][0];
+    expect(decoration.range).toMatchObject({
+      startLineNumber: 4,
+      endLineNumber: 4,
+    });
+    expect(decoration.options.after).toEqual({
+      content: "Press ctrl K to ask AI",
+      inlineClassName: "spektrum-ghost-hint",
+    });
+  });
+
+  it("reads editor.getPosition() when no cursor event has fired", () => {
+    state.editor!.getPosition.mockReturnValue({ lineNumber: 7, column: 3 });
+    render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("");
+
+    const decoration = state.decorations!.set.mock.calls.at(-1)![0][0];
+    expect(decoration.range).toMatchObject({
+      startLineNumber: 7,
+      endLineNumber: 7,
+    });
+    expect(decoration.options.after.content).toBe("Press ctrl K to ask AI");
+  });
+
+  it("clears the hint when model content makes the caret line non-empty", () => {
+    render(<MonacoEditor {...props} showEmptyLineHint />);
+    state.model!.getLineContent.mockReturnValue("");
+    act(() => {
+      state.cursorHandler!({ position: { lineNumber: 3, column: 1 } });
+    });
+    expect(state.decorations!.set).toHaveBeenCalled();
+
+    state.model!.getLineContent.mockReturnValue("\\documentclass");
+    act(() => {
+      state.contentHandler!();
+    });
+    expect(state.decorations!.clear).toHaveBeenCalled();
   });
 });
