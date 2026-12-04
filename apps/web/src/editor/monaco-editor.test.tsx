@@ -419,6 +419,7 @@ describe("MonacoEditor empty-line hint", () => {
     const set = state.decorations!.set;
     expect(set).toHaveBeenCalled();
     const decoration = set.mock.calls.at(-1)![0][0];
+    expect(decoration.options.showIfCollapsed).toBe(true);
     expect(decoration.options.after).toEqual({
       content: "Press ctrl K to ask AI",
       inlineClassName: "spektrum-ghost-hint",
@@ -462,6 +463,7 @@ describe("MonacoEditor empty-line hint", () => {
       startLineNumber: 4,
       endLineNumber: 4,
     });
+    expect(decoration.options.showIfCollapsed).toBe(true);
     expect(decoration.options.after).toEqual({
       content: "Press ctrl K to ask AI",
       inlineClassName: "spektrum-ghost-hint",

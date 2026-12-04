@@ -159,6 +159,9 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
             endColumn: position.column,
           },
           options: {
+            // The range is collapsed on an empty line; Monaco drops collapsed
+            // injected text unless this is set.
+            showIfCollapsed: true,
             after: {
               content: GHOST_HINT,
               inlineClassName: "spektrum-ghost-hint",
