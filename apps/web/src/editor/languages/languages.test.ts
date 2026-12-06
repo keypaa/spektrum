@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { registerLanguages, languageForPath } from "./index";
 import { BIBTEX_LANGUAGE } from "./bibtex";
 import { CSV_LANGUAGE } from "./csv";
@@ -51,6 +51,7 @@ describe("the LaTeX language configuration", () => {
 
 describe("registerLanguages", () => {
   it("is idempotent (registers once)", async () => {
+    const registerCompletionItemProvider = vi.fn(() => ({ dispose: vi.fn() }));
     const fake = {
       languages: {
         register: () => [],
@@ -58,11 +59,19 @@ describe("registerLanguages", () => {
         setMonarchTokensProvider: () => null,
         setLanguageConfiguration: () => null,
         registerFoldingRangeProvider: () => null,
+        registerCompletionItemProvider,
+        CompletionItemKind: { Snippet: 15, Reference: 21, Variable: 4 },
+        CompletionItemInsertTextRule: { None: 0, InsertAsSnippet: 4 },
       },
     } as unknown as Parameters<typeof registerLanguages>[0];
     expect(() => {
       registerLanguages(fake);
       registerLanguages(fake);
     }).not.toThrow();
+    expect(registerCompletionItemProvider).toHaveBeenCalledTimes(1);
+    expect(registerCompletionItemProvider).toHaveBeenCalledWith(
+      "latex",
+      expect.objectContaining({ provideCompletionItems: expect.any(Function) }),
+    );
   });
 });

@@ -9,6 +9,7 @@
 
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import type {
@@ -18,10 +19,12 @@ import type {
 import {
   createDocumentRequest,
   deleteDocumentRequest,
+  DUPLICATE_PATH_MESSAGE,
   getDocumentRequest,
   renameDocumentRequest,
   uploadDocumentsRequest,
 } from "@/lib/document-client";
+import type { CommentRow } from "@/lib/comments";
 import { saveDocumentRequest, type SaveResult } from "@/lib/save-document";
 import { usePreferences } from "@/components/preferences-provider";
 import { ProjectSidebar } from "./sidebar/project-sidebar";
@@ -39,8 +42,15 @@ import { DeleteFileDialog } from "./dialogs/delete-file-dialog";
 import { PdfPane } from "./pdf-pane";
 import { Composer } from "./composer/composer";
 import { useChat } from "./composer/use-chat";
-import { acceptDiff, type DiffPart } from "./composer/diff-accept";
+import { acceptDiff, type DiffAcceptContext, type DiffPart } from "./composer/diff-accept";
 import { DiffWidget } from "./composer/diff-widget";
+import { structuredPatch } from "@spektrum/shared/ai/diff";
+import {
+  EDIT_SELECTION_PROMPT,
+  InlineAiMenu,
+  PROOFREAD_PROMPT,
+} from "@/editor/inline-ai-menu";
+import { MoveToFileDialog } from "./dialogs/move-to-file-dialog";
 import {
   FIX_PROMPT,
   REVIEW_PROMPT,
@@ -82,6 +92,15 @@ import {
 } from "@spektrum/ui/icons";
 import { FileDropOverlay } from "@/components/upload/file-drop-overlay";
 import { parseOutline } from "@/lib/outline";
+import {
+  setActiveLatexCompletionProject,
+  setLatexCompletionDocuments,
+} from "@/editor/latex-completions";
+import {
+  FormulaPreview,
+  mathAtCursor,
+  offsetAt,
+} from "@/components/editor/formula-preview";
 
 // Monaco is browser-only; the dynamic import (ssr: false) must come from this
 // client component, not the RSC page.
@@ -212,6 +231,20 @@ export function EditorClient({
     startLine: number;
     endLine: number;
   } | null>(null);
+  // The composer chip is sticky across a caret click; the inline menu needs
+  // the live range instead, because a collapsed caret means "whole file".
+  // The ref keeps event handlers from acting on a stale selection.
+  const [liveSelection, setLiveSelection] = useState<typeof selection>(null);
+  const liveSelectionRef = useRef(liveSelection);
+  liveSelectionRef.current = liveSelection;
+  // The Monaco content widget hands us its DOM node; the React menu is
+  // portalled into it so the overlay follows the cursor across rebinds.
+  const [inlineAnchorNode, setInlineAnchorNode] = useState<HTMLElement | null>(null);
+  const [inlineMenuOpen, setInlineMenuOpen] = useState(false);
+  const [inlinePrompt, setInlinePrompt] = useState("");
+  const inlineInputRef = useRef<HTMLTextAreaElement>(null);
+  const [moveToOpen, setMoveToOpen] = useState(false);
+  const [comments, setComments] = useState<CommentRow[]>([]);
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<MonacoEditorHandle>(null);
   const baselineRef = useRef(baseline);
@@ -314,10 +347,32 @@ export function EditorClient({
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
 
+  // Completions read the current project's labels/macros from a stable
+  // module-level source (the Monaco provider outlives individual mounts).
+  useEffect(() => {
+    setActiveLatexCompletionProject(project.id);
+    setLatexCompletionDocuments(
+      project.id,
+      docs.map((doc) => ({
+        path: doc.path,
+        // Summaries carry no content; the active document's live buffer and
+        // any full record kept after a load still feed label/macro parsing.
+        content:
+          doc.path === activePath
+            ? buffer
+            : ((doc as Partial<DocumentRecord>).content ?? null),
+      })),
+    );
+  }, [docs, project.id, activePath, buffer]);
+
   // The RSC refresh (after a tab switch or a mutation) hands back the freshly
   // loaded document; adopt its content/baseline once it is the active path.
+  // A late refresh for a tab the user has already left must NOT clobber the
+  // newly active document: that was a real buffer/baseline corruption race
+  // (and the source of a timing-flaky test).
   useEffect(() => {
     if (!initialDocument) return;
+    if (initialDocument.path !== activePathRef.current) return;
     if (initialDocument.id !== loadedId) {
       setLoadedId(initialDocument.id);
       setBuffer(initialDocument.content ?? "");
@@ -344,6 +399,9 @@ export function EditorClient({
     getDocumentRequest(project.id, activePath)
       .then((doc) => {
         if (cancelled) return;
+        // Keep the authoritative full record: a tab's summary has no content,
+        // and completions parse labels/macros from document content.
+        setDocs((prev) => prev.map((d) => (d.path === activePath ? doc : d)));
         const editedSince = (editorRef.current?.getValue() ?? "") !== valueAtStart;
         if (!editedSince) {
           setBuffer(doc.content ?? "");
@@ -603,6 +661,51 @@ export function EditorClient({
     [revealPdfLine],
   );
 
+  // Floating formula preview: recompute after a short debounce on cursor
+  // moves.
+  const [formula, setFormula] = useState<{
+    source: string;
+    displayMode: boolean;
+  } | null>(null);
+  const [formulaDismissed, setFormulaDismissed] = useState(false);
+  const formulaTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onFormulaCursor = useCallback(
+    (position: { lineNumber: number; column: number }) => {
+      setFormulaDismissed(false);
+      if (formulaTimer.current) clearTimeout(formulaTimer.current);
+      // Programmatic swaps (a document load) move the caret with no user
+      // intent; never open a card for the previous file's math.
+      if (activePathRef.current !== loadedPathRef.current) return;
+      formulaTimer.current = setTimeout(() => {
+        // The buffer can change during the debounce without a cursor event;
+        // read the live value (and recompute the offset) at fire time.
+        const text = editorRef.current?.getValue() ?? bufferRef.current;
+        const math = mathAtCursor(
+          text,
+          offsetAt(text, position.lineNumber, position.column),
+        );
+        setFormula(
+          math
+            ? { source: math.source, displayMode: math.displayMode }
+            : null,
+        );
+      }, 120);
+    },
+    [],
+  );
+  useEffect(
+    () => () => {
+      if (formulaTimer.current) clearTimeout(formulaTimer.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    // A timer scheduled for the previous document must not repaint its math.
+    if (formulaTimer.current) clearTimeout(formulaTimer.current);
+    setFormula(null);
+    setFormulaDismissed(false);
+  }, [activePath]);
+
 
 
   const [latestDiagnostics, setLatestDiagnostics] = useState<Diagnostic[]>(
@@ -663,6 +766,23 @@ export function EditorClient({
       cancelled = true;
     };
   }, [panel, project.id]);
+
+  const refreshComments = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/projects/${project.id}/comments`, {
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as { comments?: CommentRow[] };
+      setComments(Array.isArray(body.comments) ? body.comments : []);
+    } catch {
+      // Keep the last known comments; the next panel open retries.
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    if (panel === "Comments") void refreshComments();
+  }, [panel, refreshComments]);
 
   const restoreBatch = useCallback(
     (batchId: string) => {
@@ -746,6 +866,31 @@ export function EditorClient({
       })
       .catch(() => undefined);
   }, [render.status, activeDoc?.id, activePath, project.id]);
+
+  // Ctrl+K opens the anchored inline prompt — never a new chat. The
+  // conversation and any in-flight stream are left exactly as they are.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        // Monaco's standalone keybinding service stops propagation of the
+        // Ctrl+K chord prefix on the editor container; capture it on window
+        // before that happens, and keep it from reaching the editor.
+        e.stopPropagation();
+        if (inlineMenuOpen) {
+          const input = inlineInputRef.current;
+          if (input) {
+            input.focus();
+            input.select();
+          }
+        } else {
+          setInlineMenuOpen(true);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [inlineMenuOpen]);
 
   // Cmd/Ctrl+S forces a save.
   useEffect(() => {
@@ -866,10 +1011,24 @@ export function EditorClient({
     };
   }, [reviewingPart, activePath, buffer]);
 
-  const acceptPart = async (
+  const diffContext = (
     part: DiffPart,
-  ): Promise<{ ok: true } | { ok: false; error: string }> =>
-    acceptDiff(part, {
+    onCreated?: (doc: { id: string; path: string }) => void,
+  ): DiffAcceptContext => {
+    let createdInContextId: string | null = null;
+    // acceptDiff reuses an existing row for a create proposal instead of
+    // calling ctx.create. Guard both entry points so a concurrent file can
+    // never be overwritten, while still allowing the row we just created.
+    const assertCreateTargetFree = (): void => {
+      if (part.proposal.kind !== "create") return;
+      const existing = docsRef.current.find(
+        (doc) => doc.path === part.proposal.path,
+      );
+      if (existing && existing.id !== createdInContextId) {
+        throw new Error(DUPLICATE_PATH_MESSAGE);
+      }
+    };
+    return {
       projectId: project.id,
       activePath: activePathRef.current,
       findDoc: (path) => docsRef.current.find((doc) => doc.path === path),
@@ -881,16 +1040,23 @@ export function EditorClient({
       openPath: openDocument,
       whenLoaded: whenPathLoaded,
       applyHunks: (path, hunks) => editorRef.current?.applyHunks(path, hunks),
-      save: (documentId, content, baseUpdatedAt) =>
-        saveDocumentRequest(project.id, documentId, content, baseUpdatedAt),
-      create: async (path) => {
-        const doc = await createDocumentRequest(project.id, path);
-        setDocs((prev) =>
-          [
-            ...prev.filter((d) => d.path !== doc.path),
-            { id: doc.id, path: doc.path, kind: doc.kind, updatedAt: doc.updatedAt },
-          ].sort(byPath),
+      save: async (documentId, content, baseUpdatedAt) => {
+        assertCreateTargetFree();
+        return saveDocumentRequest(
+          project.id,
+          documentId,
+          content,
+          baseUpdatedAt,
         );
+      },
+      create: async (path) => {
+        assertCreateTargetFree();
+        const doc = await createDocumentRequest(project.id, path);
+        createdInContextId = doc.id;
+        setDocs((prev) =>
+          [...prev.filter((d) => d.path !== doc.path), doc].sort(byPath),
+        );
+        onCreated?.(doc);
         // Leave the buffer alone: the new file is opened explicitly (the row
         // click), which loads it from the server with the saved content.
         return { id: doc.id, updatedAt: doc.updatedAt };
@@ -917,7 +1083,23 @@ export function EditorClient({
         if (editor && editor.getValue() !== content) editor.loadValue(content);
         if (preferences.realtimeCompilation) void compile();
       },
-    });
+    };
+  };
+
+  const acceptPart = async (
+    part: DiffPart,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    try {
+      return await acceptDiff(part, diffContext(part));
+    } catch (error) {
+      // A duplicate-create guard (or a failed PATCH) is a user-facing result,
+      // not an unhandled rejection in the diff widget.
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
 
   const patchDecision = async (
     part: DiffPart,
@@ -946,6 +1128,184 @@ export function EditorClient({
     }
     setReviewingId(null);
   };
+  // --- Inline AI menu actions (design §Goals) -----------------------------
+  const closeInlineMenu = () => {
+    setInlineAnchorNode(null);
+    setInlineMenuOpen(false);
+    setInlinePrompt("");
+  };
+
+  // Escape dismisses the overlay and hands typing back to Monaco. Capture
+  // phase so an in-editor handler cannot swallow it first.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !inlineMenuOpen) return;
+      e.preventDefault();
+      closeInlineMenu();
+      editorRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [inlineMenuOpen, closeInlineMenu]);
+
+  // The prompt is mounted in a portal, so focus it only once both the menu
+  // state and its anchored DOM node are in place.
+  useEffect(() => {
+    if (!inlineMenuOpen || !inlineAnchorNode) return;
+    const input = inlineInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [inlineMenuOpen, inlineAnchorNode]);
+
+  // A selection reported just before a model swap still carries the old path.
+  // Never apply an inline action to a file the editor no longer shows, and
+  // never fall back to the sticky composer chip after the caret collapsed.
+  const activeSelection = () => {
+    const current = liveSelectionRef.current;
+    return current && current.path === activePathRef.current ? current : null;
+  };
+
+  const selectedText = (range: { startLine: number; endLine: number }): string => {
+    const lines = (editorRef.current?.getValue() ?? bufferRef.current).split("\n");
+    return lines.slice(range.startLine - 1, range.endLine).join("\n");
+  };
+
+  const sendInline = (prompt: string, displayText: string): void => {
+    const target = activeSelection();
+    if (!target) {
+      closeInlineMenu();
+      return;
+    }
+    closeInlineMenu();
+    chat.send(prompt, "Medium", [target.path], displayText, target);
+  };
+
+  // A collapsed caret pins the whole active file; a live selection from
+  // another file is never used (activeSelection guards that case).
+  const sendInlinePrompt = (text: string): void => {
+    const target = activeSelection();
+    if (target) sendInline(text, text);
+    else if (activePathRef.current) {
+      chat.send(text, "Medium", [activePathRef.current], text, undefined);
+    }
+    closeInlineMenu();
+  };
+
+  const addComment = async (): Promise<void> => {
+    const target = activeSelection();
+    if (!target) {
+      closeInlineMenu();
+      return;
+    }
+    const quote = selectedText(target);
+    // A comment is anchored to text, not merely to a cursor position.
+    if (!quote.trim()) return;
+    closeInlineMenu();
+    try {
+      const res = await fetch(`/api/projects/${project.id}/comments`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...target, quote, body: "Please review this selection." }),
+      });
+      if (!res.ok) return;
+      setPanel("Comments");
+      void refreshComments();
+    } catch {
+      // The comment stays unsent; the next action can retry.
+    }
+  };
+
+  const moveSelectionToFile = async (target: string): Promise<void> => {
+    const selectedRange = activeSelection();
+    if (!selectedRange) {
+      closeInlineMenu();
+      return;
+    }
+    // Re-check against the live document list: a stale dialog list must never
+    // let a move overwrite an existing path (review focus).
+    if (docsRef.current.some((doc) => doc.path === target)) {
+      throw new Error(DUPLICATE_PATH_MESSAGE);
+    }
+    const source = selectedRange.path;
+    const current = editorRef.current?.getValue() ?? bufferRef.current;
+    const lines = current.split("\n");
+    const selected = lines
+      .slice(selectedRange.startLine - 1, selectedRange.endLine)
+      .join("\n");
+    const remainder = [
+      ...lines.slice(0, selectedRange.startLine - 1),
+      ...lines.slice(selectedRange.endLine),
+    ].join("\n");
+    const hash = await sha256Hex(current);
+    const part = (
+      path: string,
+      kind: "create" | "replace",
+      hunks: DiffPart["proposal"]["hunks"],
+      proposedContent: string,
+    ): DiffPart => ({
+      type: "diff",
+      id: crypto.randomUUID(),
+      messageId: crypto.randomUUID(),
+      proposal: { path, kind, hunks, originalHash: hash, proposedContent, reason: "Move to file" },
+      status: "pending",
+    });
+
+    // Both halves go through the same acceptDiff path as an AI proposal, so
+    // rooms, baselines and saves behave identically. If the source half fails,
+    // compensate by deleting the destination we created: leaving it behind
+    // would duplicate the text and block a retry with the same path.
+    let createdDocId: string | null = null;
+    const rollback = async () => {
+      if (!createdDocId) return;
+      const id = createdDocId;
+      createdDocId = null;
+      try {
+        await deleteDocumentRequest(project.id, id);
+        setDocs((prev) => prev.filter((doc) => doc.id !== id));
+      } catch {
+        // Best effort: the original error is the one worth surfacing.
+      }
+    };
+    const createPart = part(target, "create", [], selected);
+    let created: { ok: true } | { ok: false; error: string };
+    try {
+      created = await acceptDiff(
+        createPart,
+        diffContext(createPart, (doc) => {
+          createdDocId = doc.id;
+        }),
+      );
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    if (!created.ok) {
+      await rollback();
+      throw new Error(created.error);
+    }
+    const sourcePart = part(
+      source,
+      "replace",
+      structuredPatch(source, source, current, remainder, source, source).hunks,
+      remainder,
+    );
+    let removed: { ok: true } | { ok: false; error: string };
+    try {
+      removed = await acceptDiff(sourcePart, diffContext(sourcePart));
+    } catch (error) {
+      await rollback();
+      throw error;
+    }
+    if (!removed.ok) {
+      await rollback();
+      throw new Error(removed.error);
+    }
+    closeInlineMenu();
+    setPanel(null);
+    void afterMutation();
+  };
+
   const onPdfDoubleClick = useCallback(
     (page: number, _x: number, y: number) => {
       const anchors =
@@ -1286,15 +1646,52 @@ export function EditorClient({
               readOnly={activePath !== loadedPath}
               onChange={onBufferChange}
               onCursorChange={onCursor}
+              onCursorPosition={onFormulaCursor}
               onSelectionChange={(range) => {
-                // An empty selection is just a cursor click: keep the chip.
+                // An empty selection is just a cursor click: keep the chip,
+                // but the inline menu must drop its stale line range.
                 if (range && activePath) {
                   setSelection({ path: activePath, ...range });
+                  setLiveSelection({ path: activePath, ...range });
+                } else if (!range) {
+                  setLiveSelection(null);
                 }
               }}
               onContextMenu={(point) => setContextMenu(point)}
+              onInlineMenuAnchor={setInlineAnchorNode}
+              inlineMenuOpen={inlineMenuOpen}
+              showEmptyLineHint={aiEnabled && !preview}
             />
           ) : null}
+          {formula && !formulaDismissed && !preview ? (
+            <div className="absolute right-3 top-3 z-20 max-w-[80%]">
+              <FormulaPreview
+                source={formula.source}
+                displayMode={formula.displayMode}
+                onClose={() => setFormulaDismissed(true)}
+              />
+            </div>
+          ) : null}
+          {inlineAnchorNode && aiEnabled && !preview
+            ? createPortal(
+                <InlineAiMenu
+                  selection={liveSelection}
+                  onProofread={() => sendInline(PROOFREAD_PROMPT, "Proofread selection")}
+                  onComment={() => void addComment()}
+                  onMoveTo={() => {
+                    closeInlineMenu();
+                    setMoveToOpen(true);
+                  }}
+                  onEdit={() => sendInline(EDIT_SELECTION_PROMPT, "Edit selection")}
+                  prompt={inlinePrompt}
+                  onPromptChange={setInlinePrompt}
+                  onSend={sendInlinePrompt}
+                  onClose={closeInlineMenu}
+                  inputRef={inlineInputRef}
+                />,
+                inlineAnchorNode,
+              )
+            : null}
           {reviewingPart ? (
             <DiffWidget
               part={reviewingPart}
@@ -1391,7 +1788,7 @@ export function EditorClient({
               ) : panel === "Versions" ? (
                 <Versions rows={snapshotRows} onRestore={restoreBatch} />
               ) : panel === "Comments" ? (
-                <Comments />
+                <Comments comments={comments} />
               ) : (
                 <div className="p-4 text-sm text-fg-tertiary" />
               )}
@@ -1525,6 +1922,12 @@ export function EditorClient({
         existingPaths={paths}
         onSubmit={createFile}
         onOpenChange={setNewFileOpen}
+      />
+      <MoveToFileDialog
+        open={moveToOpen}
+        existingPaths={paths}
+        onSubmit={moveSelectionToFile}
+        onOpenChange={setMoveToOpen}
       />
       <RenameFileDialog
         document={renameTarget}

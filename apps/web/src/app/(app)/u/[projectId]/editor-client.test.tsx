@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { forwardRef, useImperativeHandle, type ForwardedRef } from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { forwardRef, useEffect, useImperativeHandle, type ForwardedRef } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PREFERENCES } from "@spektrum/shared/preferences";
@@ -17,9 +17,28 @@ vi.mock("next/navigation", () => ({
 // module into the test.
 const state = vi.hoisted(() => ({
   selectionHandler: null as null | ((range: unknown) => void),
+  changeHandler: null as null | ((value: string) => void),
+  cursorPositionHandler: null as
+    | ((position: { lineNumber: number; column: number }) => void)
+    | null,
+  monacoProps: null as Record<string, unknown> | null,
   revealRange: vi.fn(),
+  focus: vi.fn(),
   composerProps: null as Record<string, unknown> | null,
   flush: vi.fn(async () => undefined),
+  acceptResult: null as unknown,
+  /** Stand-in for the Monaco content widget's DOM node used by the menu. */
+  inlineAnchor: null as HTMLDivElement | null,
+}));
+
+const chat = vi.hoisted(() => ({
+  parts: [] as unknown[],
+  setDiffStatus: vi.fn(),
+  send: vi.fn(),
+  reset: vi.fn(),
+  loadThread: vi.fn(async () => undefined),
+  stop: vi.fn(),
+  rerun: vi.fn(),
 }));
 
 // Monaco is loaded through next/dynamic, so the mock has to sit there.
@@ -29,8 +48,41 @@ vi.mock("next/dynamic", () => ({
       // The shell dynamically imports both Monaco and the PDF viewer. The
       // viewer is the one that receives a pdfUrl.
       if ("pdfUrl" in props) return <div data-testid="pdf-viewer" />;
-      state.selectionHandler = props.onSelectionChange as (range: unknown) => void;
-      useImperativeHandle(ref, () => ({ revealRange: state.revealRange }));
+      // A stand-in for the Monaco content widget's DOM node: the portal that
+      // renders InlineAiMenu needs a real node attached to the document.
+      useEffect(() => {
+        const node = document.createElement("div");
+        node.setAttribute("data-testid", "inline-ai-anchor");
+        document.body.appendChild(node);
+        state.inlineAnchor = node;
+        (props.onInlineMenuAnchor as ((node: HTMLElement | null) => void) | undefined)?.(node);
+        return () => {
+          node.remove();
+          state.inlineAnchor = null;
+        };
+      }, []);
+      state.selectionHandler = (range: unknown) => {
+        (props.onSelectionChange as (range: unknown) => void)?.(range);
+        // The real Monaco content widget re-anchors on every selection change.
+        if (range && state.inlineAnchor) {
+          (props.onInlineMenuAnchor as ((node: HTMLElement | null) => void) | undefined)?.(
+            state.inlineAnchor,
+          );
+        }
+      };
+      state.changeHandler = props.onChange as (value: string) => void;
+      state.cursorPositionHandler =
+        (props.onCursorPosition as
+          | ((position: { lineNumber: number; column: number }) => void)
+          | undefined) ?? null;
+      state.monacoProps = props;
+      useImperativeHandle(ref, () => ({
+        revealRange: state.revealRange,
+        focus: state.focus,
+        getValue: () => String(state.monacoProps?.value ?? ""),
+        loadValue: vi.fn(),
+        applyHunks: vi.fn(),
+      }));
       return <div data-testid="monaco-editor" />;
     }),
 }));
@@ -40,6 +92,38 @@ vi.mock("./composer/composer", () => ({
     state.composerProps = props;
     return <div data-testid="composer-mock" />;
   },
+}));
+
+vi.mock("./composer/use-chat", () => ({
+  useChat: () => ({
+    parts: chat.parts,
+    status: "idle",
+    threadId: "t1",
+    setDiffStatus: chat.setDiffStatus,
+    send: chat.send,
+    reset: chat.reset,
+    loadThread: chat.loadThread,
+    stop: chat.stop,
+    rerun: chat.rerun,
+  }),
+}));
+
+vi.mock("./composer/diff-widget", () => ({
+  DiffWidget: (props: {
+    part: { id: string };
+    onAccept: (part: unknown) => Promise<unknown>;
+  }) => (
+    <button
+      type="button"
+      onClick={() => {
+        void props.onAccept(props.part).then((result) => {
+          state.acceptResult = result;
+        });
+      }}
+    >
+      Accept diff
+    </button>
+  ),
 }));
 
 vi.mock("./use-autosave", () => ({
@@ -52,15 +136,27 @@ vi.mock("./use-autosave", () => ({
 
 import { EditorClient } from "./editor-client";
 import type { DocumentRecord, DocumentSummary } from "@/lib/documents";
+import {
+  EDIT_SELECTION_PROMPT,
+  PROOFREAD_PROMPT,
+} from "@/editor/inline-ai-menu";
+import { DUPLICATE_PATH_MESSAGE } from "@/lib/document-client";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+let fetchStub: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   localStorage.clear();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("{}", { status: 200 })),
-  );
+  chat.parts = [];
+  chat.send.mockClear();
+  chat.reset.mockClear();
+  state.acceptResult = null;
+  fetchStub = vi.fn(async () => new Response("{}", { status: 200 }));
+  vi.stubGlobal("fetch", fetchStub);
 });
 
 const DOCS: DocumentSummary[] = [
@@ -285,5 +381,533 @@ describe("EditorClient", () => {
     expect(screen.getByTestId("editor-root")).toBeTruthy();
     expect(screen.queryByTestId("tab-main.tex")).toBeNull();
     expect(screen.getByTestId("pdf-pane")).toBeTruthy();
+  });
+});
+describe("EditorClient inline AI wiring", () => {
+  const comment = {
+    id: "c1",
+    projectId: "p1",
+    userId: "u1",
+    path: "main.tex",
+    startLine: 1,
+    endLine: 1,
+    quote: DOC.content,
+    body: "Tighten this paragraph.",
+    resolvedAt: null,
+    createdAt: "2026-11-29T00:00:00.000Z",
+  };
+
+  beforeEach(() => {
+    state.selectionHandler = null;
+    state.composerProps = null;
+    state.focus.mockClear();
+    chat.send.mockClear();
+    chat.reset.mockClear();
+    fetchStub.mockImplementation(async () => new Response("{}", { status: 200 }));
+  });
+
+  function selectLines(startLine: number, endLine: number): void {
+    act(() => state.selectionHandler!({ startLine, endLine }));
+  }
+
+  function pressCtrlK(): void {
+    // Monaco's standalone keybinding service stops propagation of the Ctrl+K
+    // chord prefix on the editor container before a bubble-phase window
+    // listener can see it. Reproduce that with a listener on body.
+    const stop = (event: KeyboardEvent) => event.stopPropagation();
+    document.body.addEventListener("keydown", stop);
+    try {
+      fireEvent.keyDown(screen.getByTestId("monaco-editor"), {
+        key: "k",
+        ctrlKey: true,
+        bubbles: true,
+      });
+    } finally {
+      document.body.removeEventListener("keydown", stop);
+    }
+  }
+
+  it("Ctrl+K opens the inline menu with a prompt row when the caret is collapsed", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+    expect(state.monacoProps?.showEmptyLineHint).toBe(true);
+    expect(document.activeElement).toBe(screen.getByTestId("inline-ai-prompt"));
+    // The existing thread must survive: Ctrl+K is not "New chat".
+    expect(chat.reset).not.toHaveBeenCalled();
+    expect(chat.send).not.toHaveBeenCalled();
+  });
+
+  it("Ctrl+K does not open the chat panel", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    await userEvent.click(screen.getByRole("button", { name: "Close chat" }));
+    expect(screen.queryByTestId("chat-panel")).toBeNull();
+
+    pressCtrlK();
+
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+    expect(screen.queryByTestId("chat-panel")).toBeNull();
+  });
+
+  it("empty-line hint is disabled without AI", async () => {
+    renderShell({ aiEnabled: false });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    expect(state.monacoProps?.showEmptyLineHint).toBe(false);
+  });
+
+  it("inline menu no longer renders the hint", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    pressCtrlK();
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+    expect(screen.queryByTestId("inline-ai-hint")).toBeNull();
+  });
+
+  it("inline prompt with no selection pins the whole active file", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+    const input = screen.getByTestId("inline-ai-prompt");
+    fireEvent.change(input, { target: { value: "rewrite this line" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(chat.send).toHaveBeenCalledWith(
+      "rewrite this line",
+      "Medium",
+      ["main.tex"],
+      "rewrite this line",
+      undefined,
+    );
+    expect(screen.queryByTestId("inline-ai-menu")).toBeNull();
+  });
+
+  it("inline prompt with a selection pins the path and range", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(4, 9);
+
+    pressCtrlK();
+    const input = screen.getByTestId("inline-ai-prompt");
+    fireEvent.change(input, { target: { value: "shorten" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(chat.send).toHaveBeenCalledTimes(1);
+    expect(chat.send.mock.calls[0]?.[4]).toMatchObject({
+      path: "main.tex",
+      startLine: 4,
+      endLine: 9,
+    });
+  });
+
+  it("collapsing a selection clears the inline pin but keeps the composer chip", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(4, 9);
+    // A caret click clears Monaco's live selection; the composer chip stays.
+    act(() => state.selectionHandler!(null));
+    expect(state.composerProps?.selection).toMatchObject({
+      path: "main.tex",
+      startLine: 4,
+      endLine: 9,
+    });
+
+    pressCtrlK();
+    expect(screen.queryByTestId("inline-ai-hint")).toBeNull();
+    const input = screen.getByTestId("inline-ai-prompt");
+    fireEvent.change(input, { target: { value: "rewrite this line" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(chat.send).toHaveBeenCalledTimes(1);
+    expect(chat.send.mock.calls[0]?.[4]).toBeUndefined();
+  });
+
+  it("repeated Ctrl+K focuses and selects the inline prompt", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+    const input = screen.getByTestId("inline-ai-prompt") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "keep me" } });
+    input.blur();
+    expect(document.activeElement).not.toBe(input);
+
+    pressCtrlK();
+
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
+    expect(input.value).toBe("keep me");
+  });
+
+  it("Escape closes the inline menu and returns focus to Monaco", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    expect(screen.queryByTestId("inline-ai-menu")).toBeNull();
+    expect(state.focus).toHaveBeenCalled();
+  });
+
+  it("Ctrl+K survives a stopPropagation listener between the editor and window", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+
+    pressCtrlK();
+
+    expect(screen.getByTestId("inline-ai-menu")).toBeTruthy();
+  });
+
+  it("Proofread and Edit with AI send preset prompts with the selection", async () => {
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(4, 9);
+
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Proofread" }));
+    expect(chat.send).toHaveBeenCalledWith(
+      PROOFREAD_PROMPT,
+      "Medium",
+      ["main.tex"],
+      "Proofread selection",
+      { path: "main.tex", startLine: 4, endLine: 9 },
+    );
+
+    selectLines(4, 9);
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Edit with AI" }));
+    expect(chat.send).toHaveBeenCalledWith(
+      EDIT_SELECTION_PROMPT,
+      "Medium",
+      ["main.tex"],
+      "Edit selection",
+      { path: "main.tex", startLine: 4, endLine: 9 },
+    );
+  });
+
+  it("Comment posts the selected quote and renders it in the info panel", async () => {
+    fetchStub.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes("/comments")) {
+        return new Response(
+          JSON.stringify(init?.method === "POST" ? { comment } : { comments: [comment] }),
+          { status: init?.method === "POST" ? 201 : 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(1, 1);
+
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Comment" }));
+
+    await waitFor(() =>
+      expect(
+        fetchStub.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes("/comments") && (init as RequestInit | undefined)?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    const post = fetchStub.mock.calls.find(
+      ([url, init]) =>
+        String(url).includes("/comments") && (init as RequestInit | undefined)?.method === "POST",
+    )!;
+    expect(JSON.parse(String(post[1]?.body))).toEqual({
+      path: "main.tex",
+      startLine: 1,
+      endLine: 1,
+      quote: DOC.content,
+      body: expect.any(String),
+    });
+    expect(await screen.findByText(comment.body)).toBeTruthy();
+  });
+
+  it("Move to file refuses an existing path and creates a new file through the diff path", async () => {
+    const created = { ...DOC, id: "d2", path: "moved.tex", content: "", updatedAt: "2026-11-29T01:00:00Z" };
+    fetchStub.mockImplementation(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      const method = init?.method ?? "GET";
+      if (target.includes("/documents") && method === "POST") {
+        return new Response(JSON.stringify({ document: created }), { status: 201 });
+      }
+      if (target.includes("/documents/") && method === "PATCH") {
+        return new Response(JSON.stringify({ document: { ...DOC, updatedAt: "2026-11-29T02:00:00Z" } }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(1, 1);
+
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Move to file" }));
+    await screen.findByRole("dialog", { name: "Move to file" });
+    const input = screen.getByRole("textbox", { name: "Destination path" }) as HTMLInputElement;
+    await userEvent.type(input, "main.tex");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("alert").some((node) => node.textContent?.includes(DUPLICATE_PATH_MESSAGE)),
+      ).toBe(true),
+    );
+    expect(
+      fetchStub.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes("/documents") && (init as RequestInit | undefined)?.method === "POST",
+      ),
+    ).toHaveLength(0);
+
+    await userEvent.clear(input);
+    await userEvent.type(input, "moved.tex");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+
+    await waitFor(() =>
+      expect(
+        fetchStub.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes("/documents") && (init as RequestInit | undefined)?.method === "POST",
+        ),
+      ).toBe(true),
+    );
+    const patches = fetchStub.mock.calls.filter(
+      ([url, init]) =>
+        String(url).includes("/documents/") && (init as RequestInit | undefined)?.method === "PATCH",
+    );
+    expect(patches.length).toBeGreaterThanOrEqual(2);
+    const targetPatch = patches.find(([url]) => String(url).includes("/documents/d2"));
+    const sourcePatch = patches.find(([url]) => String(url).includes("/documents/d1"));
+    expect(JSON.parse(String(targetPatch?.[1]?.body)).content).toBe(DOC.content);
+    expect(JSON.parse(String(sourcePatch?.[1]?.body)).content).toBe("");
+    await waitFor(
+      () => expect(screen.queryByRole("dialog", { name: "Move to file" })).toBeNull(),
+      { timeout: 3000 },
+    );
+  });
+
+  it("deletes the destination when the source PATCH fails", async () => {
+    const created = { ...DOC, id: "d2", path: "moved.tex", content: "", updatedAt: "2026-11-29T01:00:00Z" };
+    fetchStub.mockImplementation(async (url: string, init?: RequestInit) => {
+      const target = String(url);
+      const method = init?.method ?? "GET";
+      if (target.includes("/documents") && method === "POST") {
+        return new Response(JSON.stringify({ document: created }), { status: 201 });
+      }
+      if (target.includes("/documents/d1") && method === "PATCH") {
+        return new Response("{}", { status: 409 });
+      }
+      if (target.includes("/documents/d2") && method === "PATCH") {
+        return new Response(JSON.stringify({ updatedAt: "2026-11-29T02:00:00Z" }), { status: 200 });
+      }
+      if (target.includes("/documents/d2") && method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    renderShell();
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    selectLines(1, 1);
+
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Move to file" }));
+    const input = screen.getByRole("textbox", { name: "Destination path" }) as HTMLInputElement;
+    await userEvent.type(input, "moved.tex");
+    await userEvent.click(screen.getByRole("button", { name: "Move" }));
+
+    await waitFor(() =>
+      expect(
+        fetchStub.mock.calls.some(
+          ([url, init]) =>
+            String(url).includes("/documents/d2") && (init as RequestInit | undefined)?.method === "DELETE",
+        ),
+      ).toBe(true),
+    );
+    // The compensating delete removes the destination from the workspace, so
+    // the user can retry the same path instead of hitting a duplicate guard.
+    expect(screen.queryByText("moved.tex")).toBeNull();
+    expect(await screen.findByText("conflict")).toBeTruthy();
+  });
+
+  it("refuses a create diff whose target already exists", async () => {
+    chat.parts = [
+      {
+        type: "diff",
+        id: "create-existing",
+        messageId: "m-create",
+        status: "pending",
+        proposal: {
+          path: "main.tex",
+          kind: "create",
+          hunks: [],
+          originalHash: "unused",
+          proposedContent: "overwrite",
+          reason: "test",
+        },
+      },
+    ];
+    renderShell();
+    await userEvent.click(screen.getByRole("button", { name: "Accept diff" }));
+
+    await waitFor(() => expect(state.acceptResult).toMatchObject({ ok: false }));
+    expect(String((state.acceptResult as { error?: string }).error)).toContain("already exists");
+    expect(
+      fetchStub.mock.calls.filter(
+        ([url, init]) =>
+          String(url).includes("/documents") &&
+          ["POST", "PATCH"].includes((init as RequestInit | undefined)?.method ?? ""),
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("ignores inline actions when the selection belongs to another open file", async () => {
+    const notes: DocumentRecord = { ...DOC, id: "d2", path: "notes.tex", content: "notes" };
+    fetchStub.mockImplementation(
+      async () => new Response(JSON.stringify({ document: notes }), { status: 200 }),
+    );
+    renderShell({ documents: [...DOCS, notes] });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    // Capture the handler while main.tex is active: it carries that path in
+    // its closure, simulating a selection reported just before a model swap.
+    const staleHandler = state.selectionHandler!;
+    await userEvent.click(screen.getByText("notes.tex"));
+    await waitFor(() => expect(state.monacoProps?.path).toBe("notes.tex"));
+    act(() => staleHandler({ startLine: 1, endLine: 1 }));
+
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Proofread" }));
+    expect(chat.send).not.toHaveBeenCalled();
+  });
+});
+
+describe("EditorClient formula preview", () => {
+  const mathDoc: DocumentRecord = {
+    ...DOC,
+    content: [
+      "Intro text.",
+      "\\[",
+      "  a^2 + b^2 = c^2",
+      "\\]",
+      "",
+      "Inline $x + y$ here.",
+      "\\[",
+      "  E = mc^2",
+      "\\]",
+      "End.",
+    ].join("\n"),
+  };
+
+  async function mountMath(overrides: Partial<React.ComponentProps<typeof EditorClient>> = {}) {
+    const view = renderShell({
+      documents: [mathDoc],
+      initialDocument: mathDoc,
+      ...overrides,
+    });
+    expect(await screen.findByTestId("monaco-editor")).toBeTruthy();
+    // Fake timers only after the dynamic import has resolved: findBy's polling
+    // needs real timers.
+    vi.useFakeTimers();
+    return view;
+  }
+
+  function moveCursor(lineNumber: number, column: number): void {
+    act(() => state.cursorPositionHandler!({ lineNumber, column }));
+  }
+
+  async function settle(): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120);
+    });
+  }
+
+  it("refreshes on cursor move", async () => {
+    await mountMath();
+
+    moveCursor(3, 8);
+    await settle();
+    const first = screen.getByTestId("formula-preview");
+    expect(first.querySelector(".katex")).toBeTruthy();
+    expect(first.textContent).toContain("a");
+
+    // Moving into a different math block replaces the rendered expression.
+    moveCursor(8, 9);
+    await settle();
+    const second = screen.getByTestId("formula-preview");
+    expect(second.textContent).toContain("mc");
+
+    // Moving out of math hides the card instead of leaving a stale formula.
+    moveCursor(1, 3);
+    await settle();
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+  });
+
+  it("close button hides", async () => {
+    await mountMath();
+
+    moveCursor(6, 12);
+    await settle();
+    expect(screen.getByTestId("formula-preview")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close formula preview" }));
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+
+    // A later cursor move re-opens the preview for the new math block.
+    moveCursor(3, 8);
+    await settle();
+    expect(screen.getByTestId("formula-preview")).toBeTruthy();
+  });
+
+  it("cancels a pending preview when the active document changes", async () => {
+    const plain: DocumentRecord = {
+      ...DOC,
+      id: "d2",
+      path: "notes.tex",
+      content: "Just prose.",
+    };
+    fetchStub.mockImplementation(
+      async () => new Response(JSON.stringify({ document: plain }), { status: 200 }),
+    );
+    await mountMath({ documents: [mathDoc, plain] });
+
+    moveCursor(3, 8);
+    fireEvent.click(screen.getByText("notes.tex"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(state.monacoProps?.path).toBe("notes.tex");
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+  });
+
+  it("uses the current buffer when the timer fires", async () => {
+    await mountMath();
+    moveCursor(3, 8);
+
+    // The buffer changes without moving the caret; no cursor event follows,
+    // so the debounced callback must read the new text itself.
+    act(() => state.changeHandler!("All plain prose now."));
+    await settle();
+
+    expect(screen.queryByTestId("formula-preview")).toBeNull();
+  });
+
+  it("uses the math span's display mode", async () => {
+    await mountMath();
+
+    moveCursor(6, 12);
+    await settle();
+    expect(
+      screen.getByTestId("formula-preview").querySelector(".katex-display"),
+    ).toBeNull();
+
+    moveCursor(3, 8);
+    await settle();
+    expect(
+      screen.getByTestId("formula-preview").querySelector(".katex-display"),
+    ).toBeTruthy();
   });
 });
