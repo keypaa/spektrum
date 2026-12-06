@@ -47,6 +47,9 @@ The composer supports:
   message so the context is visible after the fact.
 - **Selection chips** — a highlighted editor range can be attached to a
   follow-up.
+- **Ctrl+K inline AI** — a cursor-anchored menu for Proofread, Comment, Move to
+  file and Edit with AI, plus a free-form prompt row. See
+  [Editor features](editor-features.md#inline-ai-ctrlk).
 - **Upload** (+) — adds files to the workspace before sending.
 - **Images** — paste a screenshot into the composer with Ctrl/Cmd+V. A thumbnail
   appears above the text box (with a remove button); the image is sent with the

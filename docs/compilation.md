@@ -58,7 +58,8 @@ a red banner above the toolbar with a **View log** shortcut.
 - Double-clicking a PDF line jumps back to the source.
 - Zoom, page navigation, search (`Cmd/Ctrl+F`), dark mode, and fullscreen live in
   the PDF chrome.
-- Text is selectable via a PDF.js text layer.
+- Text is selectable via a PDF.js text layer; selecting it highlights the
+  corresponding source lines (see [Documents and PDFs](documents-and-pdf.md)).
 
 The refresh arrow forces a compile; the tab strip arrow and `Cmd/Ctrl+S` do the
 same through the normal cache-aware path.

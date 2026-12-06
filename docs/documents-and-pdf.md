@@ -27,6 +27,25 @@ both compiled and uploaded PDFs can be selected and copied. The PDF.js worker
 is copied next to the server chunks at build time by
 `apps/web/scripts/copy-pdf-worker.mjs`.
 
+## Selecting PDF text to find the source
+
+The PDF.js text layer makes compiled and uploaded PDFs selectable. Selecting
+text in the PDF maps the selection back to LaTeX source through the backward
+SyncTeX map:
+
+- geometry is the primary lookup: every anchor inside the selection's vertical
+  span maps to its source line, and a selection too small to contain one falls
+  back to the nearest anchor;
+- when geometry finds nothing, the selected text is matched against the source
+  lines (whitespace-normalised, whole words only);
+- every mapped range is highlighted in Monaco, opening the source file first
+  when it is not the active tab;
+- without a SyncTeX map, or on a page with no anchors, the selection is a
+  no-op.
+
+The forward direction is unchanged: moving the caret highlights the matching
+PDF line, and double-clicking a PDF line jumps back to the source.
+
 ## Text extraction and scans
 
 `read_pdf` and the context builder extract text server-side with `pdfjs-dist`.

@@ -7,7 +7,7 @@ same browser, with the same muscle memory.
 Prism shuts down on 1 January 2027. Spektrum is the migration target: import a Prism
 export, and every project, file and conversation is where you left it.
 
-**Status:** phases 0–5 complete. Full unit suite (777 passing), behavioural,
+**Status:** phases 0–5 complete. Full unit suite (1191 passing), behavioural,
 compile and AI e2e suites, and the reference production stack in
 `docker/compose.prod.yml`.
 
@@ -24,11 +24,15 @@ cp .env.example apps/web/.env.local
 pnpm dev                     # http://localhost:3000
 ```
 
-Sign-up is closed. Create the first owner, then sign in:
+Sign-up is closed by default. Create the first owner, then sign in:
 
 ```bash
 pnpm --filter @spektrum/web admin:create-owner --email you@example.com
 ```
+
+`ALLOW_PUBLIC_SIGNUP=true` opens public signup (new accounts become members),
+and Google sign-in appears when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are
+set. See [Accounts, signup and Google OAuth](docs/troubleshooting.md#accounts-signup-and-google-oauth).
 
 The compile worker spawns a TeX Live container per job, so build that image once:
 
@@ -81,9 +85,10 @@ shutdown, rollback, security notes, troubleshooting — is
 
 Two invariants worth knowing before changing anything:
 
-- **Every mutating route** does `requireUser` → same-origin check → zod parse →
-  ownership (`id AND ownerId AND deletedAt IS NULL`) → `errorResponse`. A project you do
-  not own is a 404, never a 403.
+- **Every project route resolves access through `apps/web/src/lib/access.ts`**:
+  principal (session or signed link cookie) → same-origin check → zod parse →
+  `requireProjectAccess` (owner > editor > viewer) → `errorResponse`. A missing or
+  deleted project is a 404; a project you can see but may not change is a 403.
 - **Import is a security boundary.** The archive is sniffed by magic bytes, size-capped
   before parsing, and inflated with a streaming reader that counts *actual* bytes — a
   forged header or a zip bomb is rejected, not trusted.
@@ -107,7 +112,8 @@ that builds the three production images. No repository secrets are required.
 User and contributor guides:
 
 - [`docs/`](docs/) — index of the current system docs: AI providers and chat,
-  image input in chat, documents and PDFs, compilation, and troubleshooting
+  editor features, image input in chat, documents and PDFs, compilation,
+  collaboration and sharing, and troubleshooting
 - [`zenno/docs/phase-5-launch.md`](zenno/docs/phase-5-launch.md) — deployment and operations
 
 Build record (kept for provenance):
