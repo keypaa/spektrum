@@ -30,6 +30,7 @@ import { saveDocumentRequest, type SaveResult } from "@/lib/save-document";
 import { usePreferences } from "@/components/preferences-provider";
 import { ProjectSidebar } from "./sidebar/project-sidebar";
 import type { ChatThreadSummary } from "./sidebar/chat-list";
+import type { TeamChatMessage } from "./sidebar/team-chat";
 import { SIDEBAR_STORAGE_KEY, useResizablePane } from "./sidebar/resizable";
 import {
   DEFAULT_VIEW,
@@ -166,10 +167,16 @@ export interface EditorClientProps {
   user: { name: string; email?: string };
   /** Owner-only sharing management, from the project role at page load. */
   canManage?: boolean;
+  /** Owner/member principal may see the Invite button (decision 23). */
+  canInvite?: boolean;
   /** Resolved project role; `viewer` is read-only. */
   role?: ProjectRole;
   /** True for a viewer principal, passed down by the RSC. */
   readOnly?: boolean;
+  /** Team chat exists only when the project has >= 2 registered contributors. */
+  teamChatEnabled?: boolean;
+  /** Owner/member only; link guests never get a composer. */
+  canPostTeamChat?: boolean;
   aiEnabled: boolean;
 }
 
@@ -186,8 +193,11 @@ export function EditorClient({
   initialRender = null,
   user,
   canManage = false,
+  canInvite = false,
   role,
   readOnly = false,
+  teamChatEnabled = false,
+  canPostTeamChat = false,
   aiEnabled,
 }: EditorClientProps): ReactElement {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -516,8 +526,10 @@ export function EditorClient({
   const [panel, setPanel] = useState<InfoTab | null>(null);
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [threads, setThreads] = useState<ChatThreadSummary[]>([]);
+  const [teamMessages, setTeamMessages] = useState<TeamChatMessage[]>([]);
+  const [teamBusy, setTeamBusy] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  // Set while leaving the project: a late SSE `meta` event must not navigate
+  // Set while leaving the project: a late chat stream event must not navigate
   // us back into the project we just left.
   const navigatingAway = useRef(false);
 
@@ -531,6 +543,38 @@ export function EditorClient({
   useEffect(() => {
     void refreshThreads();
   }, [refreshThreads]);
+
+  // Contributor chat is polled while the shell is mounted (cheap GET, no
+  // realtime vendor). A 403 hides the section: the RSC may be stale after a
+  // member was removed or the project fell back to a single contributor.
+  const refreshTeamMessages = useCallback(async () => {
+    const response = await fetch(`/api/projects/${project.id}/messages`);
+    if (!response.ok) return;
+    const body = (await response.json()) as { messages?: TeamChatMessage[] };
+    setTeamMessages(Array.isArray(body.messages) ? body.messages : []);
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!teamChatEnabled) return;
+    void refreshTeamMessages();
+    const timer = setInterval(() => void refreshTeamMessages(), 15_000);
+    return () => clearInterval(timer);
+  }, [teamChatEnabled, refreshTeamMessages]);
+
+  const sendTeamMessage = async (body: string): Promise<void> => {
+    if (!body.trim()) return;
+    setTeamBusy(true);
+    try {
+      const response = await fetch(`/api/projects/${project.id}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ body }),
+      });
+      if (response.ok) await refreshTeamMessages();
+    } finally {
+      setTeamBusy(false);
+    }
+  };
 
   const chat = useChat({
     projectId: project.id,
@@ -1579,7 +1623,15 @@ export function EditorClient({
           onRenameThread={renameThread}
           onDeleteThread={deleteThread}
           onRegenerateThread={regenerateThread}
+          teamChatEnabled={teamChatEnabled}
+          teamMessages={teamMessages}
+          canPostTeamChat={canPostTeamChat}
+          teamBusy={teamBusy}
+          onSendTeamMessage={(body) => void sendTeamMessage(body)}
           user={user}
+          canInvite={canInvite}
+          onInvite={() => setShareOpen(true)}
+          participants={[]}
         />
         {/* 1 px separator; drag to resize (240–480). */}
         <div

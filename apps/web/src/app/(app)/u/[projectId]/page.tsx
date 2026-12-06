@@ -11,8 +11,10 @@ import {
   isGuestPrincipal,
   linkClaimsFromHeaders,
   requireProjectAccess,
+  requireProjectSharingAccess,
   resolvePrincipal,
 } from "@/lib/access";
+import { countContributors } from "@/lib/team-chat";
 import { getProjectAccessible, listAccessibleProjects } from "@/lib/projects";
 import {
   getDocumentByIdForProject,
@@ -47,6 +49,18 @@ export default async function EditorPage({
   const project = await getProjectAccessible(principal!, projectId, claims);
   if (!project) notFound();
 
+  // Team chat is hidden for solo projects and link holders. The API repeats
+  // both checks, so a direct URL request is denied even when the tab is hidden.
+  const teamChatEnabled = (await countContributors(projectId)) >= 2;
+  let canPostTeamChat = false;
+  if (teamChatEnabled) {
+    try {
+      await requireProjectSharingAccess(principal, projectId);
+      canPostTeamChat = true;
+    } catch {
+      // A link guest or registered non-member has no composer.
+    }
+  }
   // The role comes from requireProjectAccess above, which resolves it from the
   // request's principal. A viewer may watch but never mutate.
   const readOnly = role === "viewer";
@@ -123,8 +137,11 @@ export default async function EditorPage({
       }
       user={user}
       canManage={role === "owner"}
+      canInvite={project.canShare}
       role={role}
       readOnly={readOnly}
+      teamChatEnabled={teamChatEnabled}
+      canPostTeamChat={canPostTeamChat}
       aiEnabled={aiEnabled}
     />
   );

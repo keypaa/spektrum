@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@spektrum/ui";
 import { IconFeedback, IconKeyboard, IconLogOut, IconMail, IconSettings } from "@spektrum/ui/icons";
 import { authClient } from "@/auth/client";
+import { FeedbackDialog } from "@/components/feedback/feedback-dialog";
 import { useSettingsModal } from "@/components/settings/settings-modal-host";
 import { ShortcutsDialog } from "@/components/shortcuts/shortcuts-dialog";
 
@@ -20,6 +21,7 @@ export function AccountMenu({
   const router = useRouter();
   const { open: openSettings } = useSettingsModal();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   // Better Auth has no `nextCookies()` plugin in this app, so a server action
   // cannot clear the session cookie. The browser client hits
@@ -46,7 +48,7 @@ export function AccountMenu({
             <IconKeyboard size={16} />
             Keyboard shortcuts
           </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => {/* Phase 2: feedback */}}>
+          <DropdownMenuItem onSelect={() => setFeedbackOpen(true)}>
             <IconFeedback size={16} />
             Give feedback
           </DropdownMenuItem>
@@ -62,6 +64,7 @@ export function AccountMenu({
         </DropdownMenuContent>
       </DropdownMenu>
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} />
     </>
   );
 }
