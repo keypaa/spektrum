@@ -40,6 +40,42 @@ a compile fails. Check the red banner and **View log**. On success the
 **No compile at all** — confirm the TeX Live image exists (`./scripts/build-texlive.sh`),
 the worker is running, and `TEXLIVE_IMAGE` matches the tag that was built.
 
+## Accounts, signup and Google OAuth
+
+**Signups are closed by default.** A clean environment (no
+`ALLOW_PUBLIC_SIGNUP`) rejects new accounts with `invite_required`; existing
+invites and the owner bootstrap still work. To open public signup, set
+`ALLOW_PUBLIC_SIGNUP=true` for the web app and restart it. That environment
+variable is the only switch — the code default stays closed, and public
+signups become **members** (no admin promotion).
+
+**No "Continue with Google" button** — it is runtime-gated, not a build flag:
+both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` must be set for the web app
+before `/login`, `/signup` or `/invite/[token]` renders it. Restart after
+changing env.
+
+**Configuring Google OAuth**:
+
+1. In Google Cloud Console, configure the OAuth consent screen (an **External**
+   app in Testing is enough to start), then create an **OAuth client ID** of
+   type **Web application** under APIs & Services → Credentials.
+2. Add the exact authorized redirect URI
+   `${BETTER_AUTH_URL}/api/auth/callback/google` (for local dev,
+   `http://localhost:3000/api/auth/callback/google`). Better Auth builds it from
+   `BETTER_AUTH_URL`, so a host mismatch shows up as
+   `redirect_uri_mismatch` at consent time.
+3. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` for the web app and
+   restart. Keep the secret out of the repo; only the variable names belong in
+   `.env.example`.
+
+On `/signup` the Google button requests an explicit sign-up
+(`requestSignUp: true`) because the provider has `disableImplicitSignUp`, but
+it does **not** bypass the signup gate: a Google-created account still needs
+`ALLOW_PUBLIC_SIGNUP=true` or a valid invite, and Google must return a verified
+email. Both public signup entry points (`/sign-up/email` and
+`/sign-in/social`) share one per-IP budget of 3 requests per 15 minutes, so a
+Google sign-up cannot bypass the email throttle.
+
 ## Development / CI
 
 **Install fails on Node/pnpm version** — the toolchain is pinned to Node 26.13.0

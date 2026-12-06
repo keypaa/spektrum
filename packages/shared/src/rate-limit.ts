@@ -24,6 +24,9 @@ export const BUDGETS = {
   // audit addition: the invite-redemption route lives under /api/auth/* but is
   // our own handler, so Better Auth's limiter does not cover it
   inviteRedeem: { limit: 5, windowMs: 15 * 60_000 },
+  // Public signup abuse control: /sign-up/email and /sign-in/social share one
+  // per-IP budget so opening signup cannot be flooded or bypassed via OAuth.
+  signup: { limit: 3, windowMs: 15 * 60_000 },
   // Collaboration/sharing abuse controls (design §5). linkRedeem covers both
   // share-link redemption and email-invite acceptance, shareInvite covers
   // invite creation, feedbackSubmit caps feedback spam.

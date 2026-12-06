@@ -13,7 +13,7 @@ import { hashPassword, verifyPassword } from "./password";
 import { assertSignupAllowed, hasValidInvite } from "./signup-gate";
 import { validateProviderUserInfo } from "./oauth-gate";
 import { RESET_TOKEN_PREFIX, hashResetIdentifier } from "./password-reset";
-import { redisSecondaryStorage } from "@spektrum/shared/rate-limit";
+import { BUDGETS, redisSecondaryStorage } from "@spektrum/shared/rate-limit";
 
 function createAuth() {
   const env = loadWebEnv();
@@ -113,7 +113,18 @@ function createAuth() {
       max: 100,
       customRules: {
         "/sign-in/email": { window: 15 * 60, max: 5 },
-        "/sign-up/email": { window: 15 * 60, max: 5 },
+        // Public signup is capped by the shared budget (3 / 15 min per IP)
+        // rather than the generic 5 / 15 min. Both entry points are covered —
+        // email registration and social sign-in, which can also create an
+        // account when signup is open.
+        "/sign-up/email": {
+          window: BUDGETS.signup.windowMs / 1000, // Better Auth uses seconds
+          max: BUDGETS.signup.limit,
+        },
+        "/sign-in/social": {
+          window: BUDGETS.signup.windowMs / 1000,
+          max: BUDGETS.signup.limit,
+        },
       },
     },
     plugins: [
