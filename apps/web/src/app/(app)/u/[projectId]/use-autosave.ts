@@ -174,6 +174,10 @@ export function useAutosave(options: AutosaveOptions): AutosaveHandle {
       clearTimeout(timer.current);
       timer.current = null;
     }
+    // Nothing edited since the last save: re-sending the current content would
+    // only bump the document's updatedAt on the server and invalidate the
+    // baseline every other tab holds for it.
+    if (!dirty.current) return;
     const target = timerTarget.current ?? currentTarget();
     timerTarget.current = null;
     await runChain(target);
@@ -186,9 +190,16 @@ export function useAutosave(options: AutosaveOptions): AutosaveHandle {
     // fetch completes. Chromium drops the *body* of a keepalive request issued
     // during unload teardown, so this — not pagehide — is the reliable save.
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") void runChain(currentTarget(), true);
+      if (document.visibilityState === "hidden" && dirty.current) {
+        void runChain(currentTarget(), true);
+      }
     };
-    const onPageHide = () => void runChain(currentTarget(), true);
+    // Save only what was actually edited: an unconditional unload save of an
+    // untouched document bumps its updatedAt behind the back of the RSC
+    // payload other tabs hold, so their next save is a spurious 409.
+    const onPageHide = () => {
+      if (dirty.current) void runChain(currentTarget(), true);
+    };
     window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onPageHide);
