@@ -46,6 +46,11 @@ describe("Versions", () => {
     expect(onRestore).toHaveBeenCalledWith("b1");
   });
 
+  it("hides Restore when the principal may not restore", () => {
+    render(<Versions rows={rows} onRestore={vi.fn()} canRestore={false} />);
+    expect(screen.queryByText("Restore")).toBeNull();
+  });
+
   it("shows the empty state", () => {
     render(<Versions rows={[]} onRestore={vi.fn()} />);
     expect(screen.getByText("No versions yet")).toBeTruthy();

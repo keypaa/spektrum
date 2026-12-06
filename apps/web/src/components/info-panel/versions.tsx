@@ -20,9 +20,12 @@ function relative(value: Date | string): string {
 export function Versions({
   rows,
   onRestore,
+  canRestore = true,
 }: {
   rows: SnapshotRow[];
   onRestore: (batchId: string) => void;
+  /** Only the role the restore route authorizes (the owner) sees the action. */
+  canRestore?: boolean;
 }): React.ReactElement {
   const batches = new Map<string, SnapshotRow[]>();
   for (const row of rows) {
@@ -52,13 +55,15 @@ export function Versions({
                 {relative(list[0]!.createdAt)} · {list[0]!.author}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => onRestore(batchId)}
-              className="text-xs text-fg-tertiary"
-            >
-              Restore
-            </button>
+            {canRestore ? (
+              <button
+                type="button"
+                onClick={() => onRestore(batchId)}
+                className="text-xs text-fg-tertiary"
+              >
+                Restore
+              </button>
+            ) : null}
           </div>
         ))
       )}

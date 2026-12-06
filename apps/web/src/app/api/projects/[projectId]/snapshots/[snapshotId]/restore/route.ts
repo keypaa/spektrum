@@ -1,5 +1,7 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import { requireUser } from "@/auth/session";
+import { ForbiddenError } from "@/auth/session";
+import { requireProjectAccess, resolvePrincipal } from "@/lib/access";
 import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { errorResponse } from "@/auth/route-errors";
@@ -14,18 +16,23 @@ export async function POST(
   },
 ) {
   try {
-    const user = await requireUser();
     assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId, snapshotId } = await ctx.params;
     if (!UUID_RE.test(projectId) || !UUID_RE.test(snapshotId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const rows = await listSnapshots(user.id, projectId);
+    // Viewers may list versions, but restoring rewrites documents: only the
+    // owner. Authorize through the access layer so a stranger gets 404 while
+    // a member with a role that is too low gets an honest 403.
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "viewer");
+    if (access.role !== "owner") throw new ForbiddenError("project_access");
+    const rows = await listSnapshots(access.project.ownerId, projectId);
     const row = rows.find((entry) => entry.id === snapshotId);
     if (!row?.batchId) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    await restoreSnapshots(user.id, projectId, row.batchId);
+    await restoreSnapshots(access.project.ownerId, projectId, row.batchId);
     const documents = rows
       .filter((entry) => entry.batchId === row.batchId)
       .map((entry) => ({ documentId: entry.documentId, path: entry.path }));

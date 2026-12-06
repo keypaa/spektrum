@@ -1935,7 +1935,11 @@ export function EditorClient({
               ) : panel === "Project Info" ? (
                 <ProjectInfo stats={stats} />
               ) : panel === "Versions" ? (
-                <Versions rows={snapshotRows} onRestore={restoreBatch} />
+                <Versions
+                  rows={snapshotRows}
+                  onRestore={restoreBatch}
+                  canRestore={role === "owner"}
+                />
               ) : panel === "Comments" ? (
                 <Comments comments={comments} />
               ) : (
