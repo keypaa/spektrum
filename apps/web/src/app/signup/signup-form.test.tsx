@@ -61,6 +61,31 @@ describe("SignupForm", () => {
     await waitFor(() => expect(push).toHaveBeenCalledWith("/"));
   });
 
+  it("opens for a valid invite and returns to the join page", async () => {
+    const user = userEvent.setup();
+    render(
+      <SignupForm
+        publicSignupEnabled={false}
+        inviteValid
+        inviteToken="tok"
+        googleEnabled={false}
+      />,
+    );
+
+    expect(screen.queryByText("Signups are closed")).toBeNull();
+    await fillAndSubmit(user);
+
+    await waitFor(() =>
+      expect(signUpEmail).toHaveBeenCalledWith({
+        name: "Ada",
+        email: "ada@example.com",
+        password: "correct-horse-battery",
+        callbackURL: "/join/tok",
+      }),
+    );
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/join/tok"));
+  });
+
   it("shows a duplicate-email error returned by the client", async () => {
     signUpEmail.mockResolvedValueOnce({
       error: { status: 409, message: "User already exists with this email" },

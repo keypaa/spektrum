@@ -7,15 +7,21 @@ import { authClient } from "@/auth/client";
 
 type SignupFormProps = {
   publicSignupEnabled: boolean;
+  /** A valid pending project invite opens the form while public signup is off. */
+  inviteValid?: boolean;
+  /** When set, signup lands back on /join/<token> to redeem the invite. */
+  inviteToken?: string | undefined;
   googleEnabled: boolean;
   // Reserved for the GitHub provider (spec §10.4); no button is rendered yet.
   githubEnabled?: boolean;
 };
 
-const callbackURL = "/";
-
 export default function SignupForm(props: SignupFormProps) {
   const router = useRouter();
+  const signupEnabled = props.publicSignupEnabled || props.inviteValid === true;
+  const callbackURL = props.inviteToken
+    ? `/join/${encodeURIComponent(props.inviteToken)}`
+    : "/";
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -24,8 +30,8 @@ export default function SignupForm(props: SignupFormProps) {
   const [loading, setLoading] = useState(false);
 
   // Defence in depth: the server wrapper hides the form when closed, but the
-  // form must never accept a sign-up if it is rendered with the flag off.
-  if (!props.publicSignupEnabled) {
+  // form must never accept a sign-up if it is rendered without an invite.
+  if (!signupEnabled) {
     return (
       <Card>
         <h1
