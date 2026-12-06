@@ -4,6 +4,7 @@ import {
   diagnosticSchema,
   renderEventSchema,
   projectStatsSchema,
+  syncTexMapSchema,
 } from "./compile";
 
 describe("compile contracts", () => {
@@ -30,6 +31,19 @@ describe("compile contracts", () => {
 
   it("rejects an unknown render event", () => {
     expect(renderEventSchema.safeParse({ event: "bogus" }).success).toBe(false);
+  });
+
+  it("keeps optional source text on SyncTeX anchors", () => {
+    const map = syncTexMapSchema.parse({
+      forward: {},
+      backward: [
+        {
+          page: 1,
+          anchors: [{ y: 0.1, path: "main.tex", line: 2, text: "hello" }],
+        },
+      ],
+    });
+    expect(map.backward[0]!.anchors[0]!.text).toBe("hello");
   });
 
   it("accepts project stats", () => {
