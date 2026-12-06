@@ -135,6 +135,103 @@ async function requireProject(
   if (!rows[0]) throw new ProjectNotFoundError();
 }
 
+/** Project-only active check, used once the access layer has authorised it. */
+async function requireProjectById(projectId: string): Promise<void> {
+  const rows = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt)))
+    .limit(1);
+  if (!rows[0]) throw new ProjectNotFoundError();
+}
+
+async function isOwnedProject(ownerId: string, projectId: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(projectFilter(ownerId, projectId))
+    .limit(1);
+  return Boolean(rows[0]);
+}
+
+/** Tree for an already-authorised project, independent of the visitor's role. */
+export async function listTreeForProject(
+  projectId: string,
+): Promise<DocumentSummary[]> {
+  await requireProjectById(projectId);
+  const rows = await db
+    .select(summaryColumns)
+    .from(documents)
+    .where(eq(documents.projectId, projectId))
+    .orderBy(asc(documents.path));
+  return rows.map(toSummary);
+}
+
+/** Full records (content and blobKey) for the editor's initial document set. */
+export async function listDocumentRecords(
+  projectId: string,
+): Promise<DocumentRecord[]> {
+  await requireProjectById(projectId);
+  const rows = await db
+    .select({
+      ...summaryColumns,
+      content: documents.content,
+      blobKey: documents.blobKey,
+    })
+    .from(documents)
+    .where(eq(documents.projectId, projectId))
+    .orderBy(asc(documents.path));
+  return rows.map((row) => ({
+    ...toSummary(row),
+    content: row.content,
+    blobKey: row.blobKey,
+  }));
+}
+
+export async function getDocumentByPathForProject(
+  projectId: string,
+  path: string,
+): Promise<DocumentRecord | null> {
+  const normalised = normalizeDocumentPath(path);
+  const rows = await db
+    .select({
+      ...summaryColumns,
+      content: documents.content,
+      blobKey: documents.blobKey,
+    })
+    .from(documents)
+    .where(
+      and(
+        eq(documents.projectId, projectId),
+        inArray(documents.path, unicodeVariants(normalised)),
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  return row
+    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
+    : null;
+}
+
+export async function getDocumentByIdForProject(
+  projectId: string,
+  id: string,
+): Promise<DocumentRecord | null> {
+  const rows = await db
+    .select({
+      ...summaryColumns,
+      content: documents.content,
+      blobKey: documents.blobKey,
+    })
+    .from(documents)
+    .where(and(eq(documents.projectId, projectId), eq(documents.id, id)))
+    .limit(1);
+  const row = rows[0];
+  return row
+    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
+    : null;
+}
+
 /** Map an extension to the `document_kind` enum value. */
 export function kindForPath(path: string): DocumentKind {
   const dot = path.lastIndexOf(".");
@@ -183,13 +280,7 @@ export async function listTree(
   projectId: string,
 ): Promise<DocumentSummary[]> {
   await requireProject(ownerId, projectId);
-  const rows = await db
-    .select(summaryColumns)
-    .from(documents)
-    .innerJoin(projects, eq(documents.projectId, projects.id))
-    .where(projectFilter(ownerId, projectId))
-    .orderBy(asc(documents.path));
-  return rows.map(toSummary);
+  return listTreeForProject(projectId);
 }
 
 export async function getDocumentByPath(
@@ -197,26 +288,8 @@ export async function getDocumentByPath(
   projectId: string,
   path: string,
 ): Promise<DocumentRecord | null> {
-  const normalised = normalizeDocumentPath(path);
-  const rows = await db
-    .select({
-      ...summaryColumns,
-      content: documents.content,
-      blobKey: documents.blobKey,
-    })
-    .from(documents)
-    .innerJoin(projects, eq(documents.projectId, projects.id))
-    .where(
-      and(
-        projectFilter(ownerId, projectId),
-        inArray(documents.path, unicodeVariants(normalised)),
-      ),
-    )
-    .limit(1);
-  const row = rows[0];
-  return row
-    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
-    : null;
+  if (!(await isOwnedProject(ownerId, projectId))) return null;
+  return getDocumentByPathForProject(projectId, path);
 }
 
 export async function getDocumentById(
@@ -224,22 +297,8 @@ export async function getDocumentById(
   projectId: string,
   id: string,
 ): Promise<DocumentRecord | null> {
-  const rows = await db
-    .select({
-      ...summaryColumns,
-      content: documents.content,
-      blobKey: documents.blobKey,
-    })
-    .from(documents)
-    .innerJoin(projects, eq(documents.projectId, projects.id))
-    .where(
-      and(projectFilter(ownerId, projectId), eq(documents.id, id)),
-    )
-    .limit(1);
-  const row = rows[0];
-  return row
-    ? { ...toSummary(row), content: row.content, blobKey: row.blobKey }
-    : null;
+  if (!(await isOwnedProject(ownerId, projectId))) return null;
+  return getDocumentByIdForProject(projectId, id);
 }
 
 async function pathExists(

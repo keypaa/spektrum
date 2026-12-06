@@ -9,6 +9,14 @@ describe("BUDGETS (spec §10.5)", () => {
     expect(BUDGETS.ai).toEqual({ limit: 30, windowMs: 60_000 });
     expect(BUDGETS.upload).toEqual({ limit: 20, windowMs: 60_000 });
   });
+
+  // Collaboration/sharing abuse controls (design §5): link redemption,
+  // invitations and feedback.
+  it("pins the sharing and feedback budgets", () => {
+    expect(BUDGETS.linkRedeem).toEqual({ limit: 10, windowMs: 15 * 60_000 });
+    expect(BUDGETS.shareInvite).toEqual({ limit: 10, windowMs: 15 * 60_000 });
+    expect(BUDGETS.feedbackSubmit).toEqual({ limit: 3, windowMs: 60 * 60_000 });
+  });
 });
 
 describe("consume", () => {

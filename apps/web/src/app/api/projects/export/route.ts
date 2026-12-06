@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/auth/session";
 import { BUDGETS, consume } from "@spektrum/shared/rate-limit";
 import { errorResponse } from "@/auth/route-errors";
+import { listAccessibleProjects } from "@/lib/projects";
 import {
   buildAllExport,
   ExportTooLargeError,
@@ -17,7 +18,9 @@ function contentDisposition(fileName: string): string {
 
 export async function GET(_req?: NextRequest) {
   try {
+    // Session only: guests cannot export, and there is no link-cookie fallback.
     const user = await requireUser();
+    const principal = { kind: "user" as const, id: user.id, role: user.role };
     const { allowed, retryAfterMs } = await consume(
       `export:${user.id}`,
       BUDGETS.export,
@@ -32,7 +35,10 @@ export async function GET(_req?: NextRequest) {
       );
     }
 
-    const zip = await buildAllExport(user.id);
+    // Reuse one listing for the archive: a second read could diverge if
+    // membership changed while the export was running.
+    const visible = await listAccessibleProjects(principal);
+    const zip = await buildAllExport(principal, {}, visible);
     return new NextResponse(zip.bytes as unknown as BodyInit, {
       status: 200,
       headers: {

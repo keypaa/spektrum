@@ -8,7 +8,7 @@
 // disableImplicitSignUp), and any future provider.
 import { APIError } from "better-auth/api";
 import { db } from "@spektrum/db";
-import { invites } from "@spektrum/db/schema";
+import { invites, projectInvites } from "@spektrum/db/schema";
 import { and, eq, gt, isNull } from "drizzle-orm";
 
 export function assertSignupAllowed(input: {
@@ -37,5 +37,21 @@ export async function hasValidInvite(email: string): Promise<boolean> {
       ),
     )
     .limit(1);
-  return rows.length > 0;
+  if (rows.length > 0) return true;
+
+  // Collaboration/sharing design: a pending project invite also opens signup
+  // so the invitee can create an account and then redeem it at /join/[token].
+  const projectRows = await db
+    .select({ id: projectInvites.id })
+    .from(projectInvites)
+    .where(
+      and(
+        eq(projectInvites.email, normalised),
+        isNull(projectInvites.acceptedAt),
+        isNull(projectInvites.revokedAt),
+        gt(projectInvites.expiresAt, new Date()),
+      ),
+    )
+    .limit(1);
+  return projectRows.length > 0;
 }

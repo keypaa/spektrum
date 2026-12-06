@@ -20,6 +20,12 @@ export function errorResponse(e: unknown): NextResponse {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   if (e instanceof ForbiddenError) {
+    // requireProjectAccess uses "project" for a missing/deleted project: the
+    // HTTP contract for project routes is 404 there, not 403. A role denial
+    // ("project_access") still maps to 403 below.
+    if (e.message === "project") {
+      return NextResponse.json({ error: "not_found" }, { status: 404 });
+    }
     const suspended = e.retryAfterMs !== undefined;
     const headers: Record<string, string> = {};
     if (suspended) {

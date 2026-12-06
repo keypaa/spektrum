@@ -59,7 +59,7 @@ export interface ProjectSidebarProps {
   onRenameThread(thread: ChatThreadSummary, title: string): void;
   onDeleteThread(thread: ChatThreadSummary): void;
   onRegenerateThread(thread: ChatThreadSummary): void;
-  user: { name: string; email: string };
+  user: { name: string; email?: string };
 }
 
 export function kindIcon(kind: DocumentKind): typeof IconFile {
@@ -186,7 +186,7 @@ export function ProjectSidebar({
           </DropdownMenuContent>
         </DropdownMenu>
         <AccountMenu
-          userEmail={user.email}
+          userEmail={user.email ?? ""}
           side="bottom"
           trigger={
             <button

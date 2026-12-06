@@ -3,11 +3,13 @@
 // Ownership failure is a 404, never a 403: a 403 would confirm the project
 // exists for someone else.
 import { NextRequest, NextResponse } from "next/server";
-import { requireUser } from "@/auth/session";
+import { ForbiddenError, requireUser, UnauthorizedError } from "@/auth/session";
+import { requireProjectAccess } from "@/lib/access";
 import { BUDGETS, consume } from "@spektrum/shared/rate-limit";
 import { errorResponse } from "@/auth/route-errors";
 import {
   buildProjectExport,
+  buildProjectExportForPrincipal,
   ExportTooLargeError,
 } from "@/lib/export/build-export";
 
@@ -27,7 +29,11 @@ export async function GET(
   ctx: { params: Promise<{ projectId: string }> },
 ) {
   try {
+    // Session first: a link cookie never turns an anonymous visitor into an
+    // export caller. Registered callers carry the session shape into the
+    // access layer; resolvePrincipal is not consulted on this route.
     const user = await requireUser();
+    const principal = { kind: "user" as const, id: user.id, role: user.role };
     const { allowed, retryAfterMs } = await consume(
       `export:${user.id}`,
       BUDGETS.export,
@@ -46,7 +52,20 @@ export async function GET(
     if (!UUID_RE.test(projectId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const zip = await buildProjectExport(user.id, projectId);
+    let access;
+    try {
+      access = await requireProjectAccess(principal, projectId, "viewer");
+    } catch (e) {
+      // Never confirm that somebody else's project exists.
+      if (e instanceof ForbiddenError || e instanceof UnauthorizedError) {
+        return NextResponse.json({ error: "not_found" }, { status: 404 });
+      }
+      throw e;
+    }
+    const zip =
+      access.role === "owner"
+        ? await buildProjectExport(user.id, projectId)
+        : await buildProjectExportForPrincipal(principal, projectId);
     if (!zip) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }

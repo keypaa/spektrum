@@ -24,6 +24,12 @@ export const BUDGETS = {
   // audit addition: the invite-redemption route lives under /api/auth/* but is
   // our own handler, so Better Auth's limiter does not cover it
   inviteRedeem: { limit: 5, windowMs: 15 * 60_000 },
+  // Collaboration/sharing abuse controls (design §5). linkRedeem covers both
+  // share-link redemption and email-invite acceptance, shareInvite covers
+  // invite creation, feedbackSubmit caps feedback spam.
+  linkRedeem: { limit: 10, windowMs: 15 * 60_000 },
+  shareInvite: { limit: 10, windowMs: 15 * 60_000 },
+  feedbackSubmit: { limit: 3, windowMs: 60 * 60_000 },
 } as const;
 
 let _redis: Redis | undefined;

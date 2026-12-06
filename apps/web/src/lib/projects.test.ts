@@ -1,13 +1,16 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db, pool } from "@spektrum/db";
-import { documents, folders, projects, users } from "@spektrum/db/schema";
+import { documents, folders, projects, projectMembers, users } from "@spektrum/db/schema";
 import { BLANK_MAIN_TEX, EXAMPLE_MAIN_TEX } from "./templates";
+import type { LinkClaims } from "./access";
 import {
   createFolder,
   createProject,
   duplicateProject,
   getProject,
+  getProjectAccessible,
+  listAccessibleProjects,
   listProjects,
   projectName,
   renameProject,
@@ -301,5 +304,115 @@ describe("createFolder and projectName", () => {
     expect(await projectName(ownerId, id)).toBe("Named");
     expect(await projectName(otherId, id)).toBe("New Project");
     expect(await projectName(ownerId, crypto.randomUUID())).toBe("New Project");
+  });
+});
+
+const linkClaims = (projectId: string, tokenHash: string): LinkClaims => ({
+  projectId,
+  tokenHash,
+  exp: Math.floor(Date.now() / 1000) + 3600,
+});
+
+describe("principal-aware access", () => {
+  it("lists owned projects without a Shared marker and member projects with one", async () => {
+    const ownerId = await makeOwner();
+    const memberId = await makeOwner();
+    const strangerId = await makeOwner();
+    const owned = await createProject(ownerId, "Owned");
+    const shared = await createProject(ownerId, "Shared");
+    await db.insert(projectMembers).values({ projectId: shared.id, userId: memberId, role: "viewer" });
+
+    const ownerRows = await listAccessibleProjects({ kind: "user", id: ownerId, role: "owner" });
+    expect(ownerRows.map((row) => row.id)).toContain(owned.id);
+    expect(ownerRows.find((row) => row.id === owned.id)?.shared).toBeFalsy();
+
+    const memberRows = await listAccessibleProjects({ kind: "user", id: memberId, role: "member" });
+    expect(memberRows.map((row) => row.id)).toEqual([shared.id]);
+    expect(memberRows[0]!.shared).toBe(true);
+
+    const strangerRows = await listAccessibleProjects({ kind: "user", id: strangerId, role: "member" });
+    expect(strangerRows).toEqual([]);
+  });
+
+  it("resolves one project with generalAccess for a member and a link guest", async () => {
+    const ownerId = await makeOwner();
+    const memberId = await makeOwner();
+    const projectId = await createProject(ownerId, "Team").then((p) => p.id);
+    await db.update(projects).set({ generalAccess: "link", shareTokenHash: "hash" }).where(eq(projects.id, projectId));
+    await db.insert(projectMembers).values({ projectId, userId: memberId, role: "editor" });
+
+    const member = await getProjectAccessible({ kind: "user", id: memberId, role: "member" }, projectId);
+    expect(member).toMatchObject({ id: projectId, name: "Team", generalAccess: "link", canShare: true });
+    expect(
+      await getProjectAccessible({ kind: "user", id: ownerId, role: "owner" }, projectId),
+    ).toMatchObject({ canShare: true });
+    expect(member?.mainDocumentId).not.toBeNull();
+
+    const guest = await getProjectAccessible(
+      { kind: "guest", id: "guest-1", projectId, displayName: "Guest", colour: "#fff" }, projectId,
+      linkClaims(projectId, "hash"),
+    );
+    expect(guest?.generalAccess).toBe("link");
+
+    const otherGuest = await getProjectAccessible(
+      { kind: "guest", id: "guest-2", projectId: crypto.randomUUID(), displayName: "Guest", colour: "#fff" }, projectId,
+      linkClaims(projectId, "hash"),
+    );
+    expect(otherGuest).toBeNull();
+  });
+
+  it("a guest needs verified claims matching the live token hash", async () => {
+    const ownerId = await makeOwner();
+    const projectId = await createProject(ownerId, "Rotating").then((p) => p.id);
+    await db
+      .update(projects)
+      .set({ generalAccess: "link", shareTokenHash: "old-hash" })
+      .where(eq(projects.id, projectId));
+    const guest = { kind: "guest" as const, id: "guest-1", projectId, displayName: "Guest", colour: "#fff" };
+    const oldClaims = linkClaims(projectId, "old-hash");
+
+    expect((await getProjectAccessible(guest, projectId, oldClaims))?.generalAccess).toBe("link");
+    expect(await getProjectAccessible(guest, projectId)).toBeNull();
+    expect(await getProjectAccessible(guest, projectId, { ...oldClaims, tokenHash: "new-hash" })).toBeNull();
+    expect(await getProjectAccessible(guest, projectId, { ...oldClaims, projectId: crypto.randomUUID() })).toBeNull();
+    expect(await getProjectAccessible(guest, projectId, { ...oldClaims, userId: "u1" })).toBeNull();
+
+    await db
+      .update(projects)
+      .set({ shareTokenHash: "new-hash" })
+      .where(eq(projects.id, projectId));
+    expect(await getProjectAccessible(guest, projectId, oldClaims)).toBeNull();
+    expect((await getProjectAccessible(guest, projectId, linkClaims(projectId, "new-hash")))?.generalAccess).toBe("link");
+  });
+
+  it("a registered non-member with verified link claims reaches the editor project", async () => {
+    const ownerId = await makeOwner();
+    const visitorId = await makeOwner();
+    const projectId = await createProject(ownerId, "Linked").then((p) => p.id);
+    await db
+      .update(projects)
+      .set({ generalAccess: "link", shareTokenHash: "live-hash" })
+      .where(eq(projects.id, projectId));
+    const visitor = { kind: "user" as const, id: visitorId, role: "member" };
+    const claims: LinkClaims = { ...linkClaims(projectId, "live-hash"), userId: visitorId };
+
+    // /share embeds userId for signed-in visitors; the cookie is HMAC-verified
+    // by resolvePrincipal and the hash is re-read here, so this visitor is the
+    // one the link was issued to and may open /u/:id as an editor.
+    expect(await getProjectAccessible(visitor, projectId, claims)).toMatchObject({
+      id: projectId,
+      name: "Linked",
+      generalAccess: "link",
+      canShare: false,
+    });
+    expect(await getProjectAccessible(visitor, projectId, { ...claims, userId: "someone-else" })).toBeNull();
+    expect(await getProjectAccessible(visitor, projectId, { ...claims, tokenHash: "rotated" })).toBeNull();
+    expect(await getProjectAccessible(visitor, projectId)).toBeNull();
+  });
+
+  it("keeps listProjects as the owner-only wrapper", async () => {
+    const ownerId = await makeOwner();
+    const created = await createProject(ownerId, "Wrapper");
+    expect((await listProjects(ownerId)).map((row) => row.id)).toEqual([created.id]);
   });
 });

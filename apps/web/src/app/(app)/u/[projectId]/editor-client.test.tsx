@@ -149,7 +149,7 @@ vi.mock("@/lib/synctex-client", () => ({
 }));
 
 import { EditorClient } from "./editor-client";
-import type { DocumentRecord, DocumentSummary } from "@/lib/documents";
+import type { DocumentRecord } from "@/lib/documents";
 import {
   EDIT_SELECTION_PROMPT,
   PROOFREAD_PROMPT,
@@ -173,8 +173,14 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchStub);
 });
 
-const DOCS: DocumentSummary[] = [
-  { id: "d1", path: "main.tex", kind: "tex", updatedAt: "2026-11-12T10:00:00.000Z" },
+const DOCS: DocumentRecord[] = [
+  {
+    id: "d1",
+    path: "main.tex",
+    kind: "tex",
+    updatedAt: "2026-11-12T10:00:00.000Z",
+    content: "\\documentclass{article}",
+  },
 ];
 
 const DOC: DocumentRecord = { ...DOCS[0]!, content: "\\documentclass{article}" };
@@ -253,12 +259,13 @@ describe("EditorClient PDF text selection sync", () => {
     diagnostics: [],
     stats: null,
   };
-  const docs: DocumentSummary[] = [
+  const docs: DocumentRecord[] = [
     {
       id: "d1",
       path: "main.tex",
       kind: "tex",
       updatedAt: "2026-11-12T10:00:00.000Z",
+      content: "first line\nsecond line\nHello world\nfourth line",
     },
   ];
   const initialDocument: DocumentRecord = {
@@ -426,11 +433,12 @@ describe("EditorClient", () => {
   });
 
   it("opens an uploaded PDF in the viewer instead of an empty code editor", async () => {
-    const pdf: DocumentSummary = {
+    const pdf: DocumentRecord = {
       id: "d2",
       path: "paper.pdf",
       kind: "img",
       updatedAt: "2026-11-12T10:00:00.000Z",
+      content: null,
     };
     renderShell({ documents: [...DOCS, pdf] });
     expect(await screen.findByTestId("monaco-editor")).toBeTruthy();

@@ -16,6 +16,7 @@ import type {
   DocumentRecord,
   DocumentSummary,
 } from "@/lib/documents";
+import type { ProjectRole } from "@/lib/access";
 import {
   createDocumentRequest,
   deleteDocumentRequest,
@@ -144,7 +145,8 @@ export interface EditorClientProps {
   project: { id: string; name: string };
   /** All projects owned by this user, for the sidebar project switcher. */
   projects: Array<{ id: string; name: string }>;
-  documents: DocumentSummary[];
+  /** Full records: the editor needs content and blobKey, not just kind. */
+  documents: DocumentRecord[];
   initialDocument: DocumentRecord | null;
   /** The project's main file path (for the compile request). */
   mainFilePath?: string;
@@ -160,7 +162,14 @@ export interface EditorClientProps {
     diagnostics: Diagnostic[];
     stats: ProjectStats | null;
   } | null;
-  user: { name: string; email: string };
+  /** Guests have a display name but no account email. */
+  user: { name: string; email?: string };
+  /** Owner-only sharing management, from the project role at page load. */
+  canManage?: boolean;
+  /** Resolved project role; `viewer` is read-only. */
+  role?: ProjectRole;
+  /** True for a viewer principal, passed down by the RSC. */
+  readOnly?: boolean;
   aiEnabled: boolean;
 }
 
@@ -176,6 +185,9 @@ export function EditorClient({
   mainFilePath = "",
   initialRender = null,
   user,
+  canManage = false,
+  role,
+  readOnly = false,
   aiEnabled,
 }: EditorClientProps): ReactElement {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -1688,7 +1700,9 @@ export function EditorClient({
               // Nothing is editable until this document's content has been
               // loaded; typing into the empty placeholder would replace the
               // real file with what was typed.
-              readOnly={activePath !== loadedPath}
+              readOnly={
+                activePath !== loadedPath || readOnly || role === "viewer"
+              }
               onChange={onBufferChange}
               onCursorChange={onCursor}
               onCursorPosition={onFormulaCursor}
@@ -1950,7 +1964,9 @@ export function EditorClient({
 
       <ShareDialog
         open={shareOpen}
+        projectId={project.id}
         projectName={project.name}
+        canManage={canManage}
         onClose={() => setShareOpen(false)}
       />
 
