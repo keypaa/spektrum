@@ -86,6 +86,11 @@ describe("TabStrip", () => {
     expect(props.onRecompile).not.toHaveBeenCalled();
   });
 
+  it("hides Recompile when the principal cannot compile", () => {
+    renderStrip({ canRecompile: false });
+    expect(screen.queryByRole("button", { name: "Recompile" })).toBeNull();
+  });
+
   it("the tab list scrolls horizontally and centers the chips vertically", () => {
     renderStrip();
     const list = screen.getByRole("tablist");

@@ -80,6 +80,8 @@ export interface PdfChromeProps {
   /** Measured fit-to-width; `onZoom(100)` was a hardcoded stand-in. */
   onZoomToFit: () => void;
   onRefresh: () => void;
+  /** False for read-only principals: recompiling is not their action to take. */
+  canRecompile?: boolean;
   onGoToPdf: () => void;
   onSearch: () => void;
   pdfUrl: string | null;
@@ -100,6 +102,7 @@ export function PdfChrome({
   onZoom,
   onZoomToFit,
   onRefresh,
+  canRecompile = true,
   onGoToPdf,
   onSearch,
   pdfUrl,
@@ -343,15 +346,17 @@ export function PdfChrome({
           }}
           className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-3xl bg-bg-primary px-2 py-1 text-fg-primary shadow-[var(--shadow-surface)]"
         >
-          <button
-            type="button"
-            aria-label="Refresh"
-            title="Recompile"
-            onClick={onRefresh}
-            className="flex h-8 w-8 items-center justify-center"
-          >
-            <IconRefresh size={16} />
-          </button>
+          {canRecompile ? (
+            <button
+              type="button"
+              aria-label="Refresh"
+              title="Recompile"
+              onClick={onRefresh}
+              className="flex h-8 w-8 items-center justify-center"
+            >
+              <IconRefresh size={16} />
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label="Go to PDF"

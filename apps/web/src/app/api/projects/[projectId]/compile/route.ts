@@ -25,7 +25,9 @@ export async function POST(
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
     const principal = await resolvePrincipal(await headers());
-    const access = await requireProjectAccess(principal, projectId, "viewer");
+    // Compiling spends budget and starts worker jobs: a viewer (or read-only
+    // guest) may read renders but never enqueue one.
+    const access = await requireProjectAccess(principal, projectId, "editor");
     const body = bodySchema.parse(await req.json());
     // Guests and members compile through the verified ProjectAccess; a guest
     // without a stable id is budgeted by the client hop behind the proxy.

@@ -939,8 +939,11 @@ export function EditorClient({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  const canCompile = !readOnly;
   const compile = useCallback(async (force = false) => {
-    if (!mainFilePath) return;
+    // A viewer must not enqueue (or spend budget on) a compile. Returning
+    // silently also keeps an expected 403 from surfacing as an error toast.
+    if (!canCompile || !mainFilePath) return;
     setCompileNotice(null);
     try {
       const result = await requestCompile(project.id, mainFilePath, force);
@@ -953,7 +956,7 @@ export function EditorClient({
         error instanceof Error ? error.message : "Compile request failed",
       );
     }
-  }, [project.id, mainFilePath]);
+  }, [project.id, mainFilePath, canCompile]);
 
   // Project open: compile when the persisted render is not the current revision.
   const mountCompiled = useRef(false);
@@ -1704,6 +1707,7 @@ export function EditorClient({
             onClose={(path) => dispatch({ type: "close", path })}
             onOpenChat={openChat}
             onRecompile={() => void compile()}
+            canRecompile={canCompile}
             tools={
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -1989,6 +1993,7 @@ export function EditorClient({
                   });
                 }}
                 onRefresh={() => void compile(true)}
+                canRecompile={canCompile}
                 onGoToPdf={() => revealPdfLine(cursorLine.current)}
                 onSearch={() => setSearchOpen(true)}
                 pdfUrl={pdfUrl}

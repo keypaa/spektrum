@@ -556,6 +556,16 @@ describe("EditorClient", () => {
     });
   });
 
+  it("does not auto-compile or offer Recompile to a read-only viewer", async () => {
+    renderShell({ mainFilePath: "main.tex", role: "viewer", readOnly: true });
+    await screen.findByTestId("monaco-editor");
+
+    expect(screen.queryByRole("button", { name: "Recompile" })).toBeNull();
+    expect(
+      fetchStub.mock.calls.some(([url]) => String(url).includes("/compile")),
+    ).toBe(false);
+  });
+
   it("keeps the PDF sheet square under a compile error banner", () => {
     renderShell({
       initialRender: {
