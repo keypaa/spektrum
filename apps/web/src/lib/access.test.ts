@@ -207,6 +207,24 @@ describe("resolvePrincipal / resolveRole role precedence", () => {
     expect(await canAccessProject(null, projectId, "viewer")).toBe(false);
   });
 
+  it("treats a principal with no role as no access (404), not a role denial (403)", async () => {
+    getSessionMock.mockResolvedValue({ user: { id: STRANGER, role: "member" } });
+    const stranger = await resolvePrincipal(requestHeaders());
+    const noAccess = await requireProjectAccess(stranger, projectId, "viewer").catch(
+      (e: unknown) => e,
+    );
+    expect(noAccess).toBeInstanceOf(ForbiddenError);
+    expect((noAccess as Error).message).toBe("project");
+
+    getSessionMock.mockResolvedValue({ user: { id: MEMBER, role: "member" } });
+    const viewer = await resolvePrincipal(requestHeaders());
+    const tooLow = await requireProjectAccess(viewer, projectId, "editor").catch(
+      (e: unknown) => e,
+    );
+    expect(tooLow).toBeInstanceOf(ForbiddenError);
+    expect((tooLow as Error).message).toBe("project_access");
+  });
+
   it("canAccessProject reports membership roles", async () => {
     expect(await canAccessProject({ kind: "user", id: OWNER, role: "owner" }, projectId, "owner")).toBe(true);
     expect(await canAccessProject({ kind: "user", id: MEMBER, role: "member" }, projectId, "editor")).toBe(false);

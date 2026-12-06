@@ -326,7 +326,11 @@ export async function requireProjectAccess(
     .limit(1);
   if (!row || row.deletedAt) throw new ForbiddenError("project");
   const role = await resolveRole(principal, { id: row.id, ownerId: row.ownerId });
-  if (!role || RANK[role] < RANK[needed]) throw new ForbiddenError("project_access");
+  // No role at all means the project is invisible to this principal: answer
+  // 404 ("project") so its existence is never confirmed. A principal who does
+  // have a role but needs a higher one gets a real 403 ("project_access").
+  if (!role) throw new ForbiddenError("project");
+  if (RANK[role] < RANK[needed]) throw new ForbiddenError("project_access");
   return { principal, project: { id: row.id, ownerId: row.ownerId }, role };
 }
 
