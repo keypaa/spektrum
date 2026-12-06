@@ -60,6 +60,8 @@ export const titleSourceEnum = pgEnum("title_source", [
   "manual",
 ]);
 
+export const generalAccessEnum = pgEnum("general_access", ["invited", "link"]);
+
 // ---------------------------------------------------------------------------
 // Invites + admin audit (closed-signup security, spec §10)
 // ---------------------------------------------------------------------------
@@ -130,6 +132,12 @@ export const projects = pgTable(
       (): AnyPgColumn => documents.id,
       { onDelete: "set null" },
     ),
+    // Sharing: invited-only by default; a link token is generated on toggle.
+    generalAccess: generalAccessEnum("general_access")
+      .notNull()
+      .default("invited"),
+    shareTokenHash: text("share_token_hash").unique(),
+    shareTokenEncrypted: text("share_token_encrypted"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -367,3 +375,8 @@ export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
     references: [chatThreads.id],
   }),
 }));
+
+// Collaboration/sharing/feedback tables. collab-schema.ts imports this file
+// for the projects/documents/users FKs; the re-export stays at the end so the
+// Drizzle client and drizzle-kit discover every table from one entry point.
+export * from "./collab-schema";

@@ -36,6 +36,27 @@
       "when": 1794738469465,
       "tag": "0004_silky_maelstrom",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795898462589,
+      "tag": "0005_strange_giant_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795968364456,
+      "tag": "0006_keen_smiling_tiger",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795985500372,
+      "tag": "0007_parallel_hardball",
+      "breakpoints": true
     }
   ]
 }
