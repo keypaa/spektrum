@@ -14,6 +14,7 @@ import {
   requireProjectSharingAccess,
   resolvePrincipal,
 } from "@/lib/access";
+import { aiComposerEnabled } from "@/lib/ai/composer-access";
 import { countContributors } from "@/lib/team-chat";
 import { getProjectAccessible, listAccessibleProjects } from "@/lib/projects";
 import {
@@ -98,11 +99,15 @@ export default async function EditorPage({
   } else {
     const userId = principal!.kind === "user" ? principal!.id : "";
     const keyStatus = await getLlmKeyStatus(userId);
-    aiEnabled =
-      keyStatus.configured ||
-      (principal!.kind === "user" &&
-        principal!.role === "owner" &&
-        Boolean(loadWebEnv().llmApiKey));
+    // The /chat and /threads routes are owner-scoped, so only the project
+    // owner gets the composer; a member's own key must not advertise AI that
+    // the API would 404 on.
+    aiEnabled = aiComposerEnabled({
+      isProjectOwner: role === "owner",
+      keyConfigured: keyStatus.configured,
+      isGlobalOwner: principal!.kind === "user" && principal!.role === "owner",
+      deploymentKey: Boolean(loadWebEnv().llmApiKey),
+    });
     const [profile] = await db
       .select({ name: users.name, email: users.email })
       .from(users)
