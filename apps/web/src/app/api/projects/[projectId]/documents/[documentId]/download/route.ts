@@ -1,9 +1,10 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { StorageError } from "@spektrum/storage";
-import { requireUser } from "@/auth/session";
+import { requireProjectAccess, resolvePrincipal } from "@/lib/access";
 import { errorResponse } from "@/auth/route-errors";
 import { getDocumentObject } from "@/lib/document-blob";
-import { ProjectNotFoundError, getDocumentById } from "@/lib/documents";
+import { ProjectNotFoundError, getDocumentByIdForProject } from "@/lib/documents";
 
 // GET /api/projects/:projectId/documents/:documentId/download
 //   -> the document as an attachment with an attachment Content-Disposition.
@@ -39,12 +40,13 @@ export async function GET(
   ctx: { params: Promise<{ projectId: string; documentId: string }> },
 ) {
   try {
-    const user = await requireUser();
     const { projectId, documentId } = await ctx.params;
     if (!isUuid(projectId) || !isUuid(documentId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const document = await getDocumentById(user.id, projectId, documentId);
+    const principal = await resolvePrincipal(await headers());
+    await requireProjectAccess(principal, projectId, "viewer");
+    const document = await getDocumentByIdForProject(projectId, documentId);
     if (!document) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }

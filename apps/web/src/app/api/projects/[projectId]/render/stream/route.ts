@@ -1,7 +1,8 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import { requireUser } from "@/auth/session";
-import { getLatestRender } from "@/lib/render-store";
-import { getProject } from "@/lib/projects";
+import { requireProjectAccess, resolvePrincipal } from "@/lib/access";
+import { errorResponse } from "@/auth/route-errors";
+import { getLatestRenderForProject } from "@/lib/render-store";
 import { getRedis } from "@spektrum/shared/rate-limit";
 import {
   renderChannel,
@@ -17,21 +18,21 @@ export async function GET(
   req: NextRequest,
   ctx: { params: Promise<{ projectId: string }> },
 ) {
-  let user;
-  try {
-    user = await requireUser();
-  } catch {
-    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  }
   const { projectId } = await ctx.params;
   if (!UUID_RE.test(projectId)) {
     return NextResponse.json({ error: "not_found" }, { status: 404 });
   }
-  const project = await getProject(user.id, projectId);
-  if (!project) {
-    return NextResponse.json({ error: "not_found" }, { status: 404 });
+  // EventSource cannot set headers, but the session and link cookies ride
+  // along automatically. Read access is enough to follow render status: the
+  // same principal already sees the project and its PDFs.
+  let latest;
+  try {
+    const principal = await resolvePrincipal(await headers());
+    await requireProjectAccess(principal, projectId, "viewer");
+    latest = await getLatestRenderForProject(projectId);
+  } catch (error) {
+    return errorResponse(error);
   }
-  const latest = await getLatestRender(user.id, projectId);
   const encoder = new TextEncoder();
   const subscriber = getRedis().duplicate({ maxRetriesPerRequest: null });
 

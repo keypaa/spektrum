@@ -6,13 +6,14 @@
 // through `editor.updateOptions`; value changes through the imperative handle,
 // never through re-creation.
 
-import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import type { editor } from "monaco-editor";
 import type { Preferences } from "@spektrum/shared/preferences";
 import { applyHunks as applyHunksToText, type DiffHunk } from "@spektrum/shared/ai/diff";
 import { monaco, setupMonacoEnvironment } from "./monaco-environment";
 import { registerLanguages, languageForPath } from "./languages";
 import { createEditorOptions } from "./options";
+import { setMonacoBindingTarget } from "./monaco-bridge";
 
 export interface MonacoEditorHandle {
   getValue(): string;
@@ -30,8 +31,14 @@ export interface MonacoEditorHandle {
   revealLine(line: number): void;
   /** Reveal and select a whole 1-based, inclusive line range. */
   revealRange(startLine: number, endLine: number): void;
+  /** Reveal and select several ranges at once (PDF back-sync). Monaco keeps
+   * only the last selection from repeated setSelection calls, so all ranges
+   * must be installed in a single setSelections call. */
+  revealRanges(ranges: Array<{ startLine: number; endLine: number }>): void;
   getEditor(): editor.IStandaloneCodeEditor | null;
 }
+
+const GHOST_HINT = "Press ctrl K to ask AI";
 
 export interface MonacoEditorProps {
   path: string;
@@ -45,8 +52,18 @@ export interface MonacoEditorProps {
   onChange(value: string): void;
   /** Cursor moved to a 1-based line (SyncTeX forward sync). */
   onCursorChange?(line: number): void;
+  /** Full 1-based cursor position, used for the floating formula preview. */
+  onCursorPosition?(position: { lineNumber: number; column: number }): void;
   /** Selection changed; null means the user clicked without selecting. */
   onSelectionChange?(range: { startLine: number; endLine: number } | null): void;
+  /** DOM node of the inline-menu content widget; null when the caret collapses.
+   *  The shell portals its React overlay into this node. */
+  onInlineMenuAnchor?(node: HTMLElement | null): void;
+  /** True while the inline AI menu is open. An empty caret then keeps the
+   *  widget anchored so the prompt row can sit at the cursor. */
+  inlineMenuOpen?: boolean;
+  /** Show the grey Ctrl+K hint as injected text on the caret's empty line. */
+  showEmptyLineHint?: boolean;
   onReady?(): void;
   /** Right-click inside the editor (viewport coordinates). */
   onContextMenu?(point: { x: number; y: number }): void;
@@ -69,7 +86,11 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       readOnly = false,
       onChange,
       onCursorChange,
+      onCursorPosition,
       onSelectionChange,
+      onInlineMenuAnchor,
+      inlineMenuOpen = false,
+      showEmptyLineHint = false,
       onReady,
       onContextMenu,
     },
@@ -85,10 +106,70 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
     onCursorChangeRef.current = onCursorChange;
     const onSelectionChangeRef = useRef(onSelectionChange);
     onSelectionChangeRef.current = onSelectionChange;
+    const onCursorPositionRef = useRef(onCursorPosition);
+    onCursorPositionRef.current = onCursorPosition;
+    const onInlineMenuAnchorRef = useRef(onInlineMenuAnchor);
+    onInlineMenuAnchorRef.current = onInlineMenuAnchor;
+    // The content widget is registered once per editor mount and only its
+    // anchor position changes, so Yjs rebinds and model swaps cannot orphan it.
+    const inlinePositionRef = useRef<{ lineNumber: number; column: number } | null>(
+      null,
+    );
+    const inlineWidgetRef = useRef<editor.IContentWidget | null>(null);
+    const lastCursorPositionRef = useRef<{ lineNumber: number; column: number } | null>(
+      null,
+    );
+    const inlineMenuOpenRef = useRef(inlineMenuOpen);
+    inlineMenuOpenRef.current = inlineMenuOpen;
+    const showEmptyLineHintRef = useRef(showEmptyLineHint);
+    showEmptyLineHintRef.current = showEmptyLineHint;
+    const ghostHintRef = useRef<editor.IEditorDecorationsCollection | null>(null);
+    // Yjs rebinds and model swaps move the caret programmatically; those
+    // cursor events must not drive the formula preview.
+    const suppressCursorRef = useRef(0);
   // Suppress the change event for programmatic value replacement (loading a
   // document, conflict recovery) — those must not schedule a save of content
   // the server already has.
   const applyingExternal = useRef(false);
+
+    // Injected text is editor-owned and auto-cleared on a model swap, so a
+    // single collection per mount (re-applied from current state) cannot be
+    // orphaned by Yjs rebinds. All inputs are refs, keeping this stable.
+    const updateGhostHint = useCallback(() => {
+      const editor = editorRef.current;
+      const collection = ghostHintRef.current;
+      if (!editor || !collection) return;
+      const model = editor.getModel();
+      const position = editor.getPosition() ?? lastCursorPositionRef.current;
+      if (
+        !showEmptyLineHintRef.current ||
+        !model ||
+        !position ||
+        model.getLineContent(position.lineNumber).trim() !== ""
+      ) {
+        collection.clear();
+        return;
+      }
+      collection.set([
+        {
+          range: {
+            startLineNumber: position.lineNumber,
+            startColumn: position.column,
+            endLineNumber: position.lineNumber,
+            endColumn: position.column,
+          },
+          options: {
+            // The range is collapsed on an empty line; Monaco drops collapsed
+            // injected text unless this is set.
+            showIfCollapsed: true,
+            after: {
+              content: GHOST_HINT,
+              inlineClassName: "spektrum-ghost-hint",
+            },
+          },
+        },
+      ]);
+    }, []);
 
     // Create the editor once; themes are registered by the environment setup.
     useEffect(() => {
@@ -104,6 +185,7 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
         createEditorOptions(preferences, theme === "crixet"),
       );
       editorRef.current = editor;
+      ghostHintRef.current = editor.createDecorationsCollection();
       // Suppress Monaco's own context menu; the app renders a custom one.
       editor.updateOptions({ contextmenu: false });
       const onContextMenuEvent = (e: MouseEvent) => {
@@ -125,31 +207,95 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
       );
       modelsRef.current.set(path, model);
       editor.setModel(model);
+      // The collaboration hook binds to this model through the bridge; it is
+      // published here (and on every path swap) rather than passed as a prop.
+      setMonacoBindingTarget({ editor, model });
       editor.onDidChangeModelContent(() => {
+        updateGhostHint();
         if (applyingExternal.current) return;
         const current = editor.getModel();
         if (current) onChangeRef.current(current.getValue());
       });
+      const inlineAnchorNode = document.createElement("div");
+      inlineAnchorNode.setAttribute("data-testid", "inline-ai-anchor");
+      inlineAnchorNode.style.display = "none";
+      const inlineWidget: editor.IContentWidget = {
+        getId: () => "spektrum.inlineAiMenu",
+        getDomNode: () => inlineAnchorNode,
+        getPosition: () => {
+          const position = inlinePositionRef.current;
+          return position
+            ? {
+                position,
+                // The card is tall; near the bottom it must flip above the
+                // caret instead of being clipped by the editor viewport.
+                preference: [
+                  monaco.editor.ContentWidgetPositionPreference.BELOW,
+                  monaco.editor.ContentWidgetPositionPreference.ABOVE,
+                ],
+              }
+            : null;
+        },
+        // Let the card render outside the editor's overflow guard.
+        allowEditorOverflow: true,
+      };
+      editor.addContentWidget(inlineWidget);
+      inlineWidgetRef.current = inlineWidget;
+
       editor.onDidChangeCursorPosition((event) => {
+        lastCursorPositionRef.current = {
+          lineNumber: event.position.lineNumber,
+          column: event.position.column,
+        };
+        updateGhostHint();
         onCursorChangeRef.current?.(event.position.lineNumber);
+        if (suppressCursorRef.current === 0) {
+          onCursorPositionRef.current?.({
+            lineNumber: event.position.lineNumber,
+            column: event.position.column,
+          });
+        }
       });
       editor.onDidChangeCursorSelection((event) => {
         const selection = event.selection;
         if (selection.isEmpty()) {
+          if (inlineMenuOpenRef.current && lastCursorPositionRef.current) {
+            inlinePositionRef.current = lastCursorPositionRef.current;
+            inlineAnchorNode.style.display = "";
+            editor.layoutContentWidget(inlineWidget);
+            onInlineMenuAnchorRef.current?.(inlineAnchorNode);
+          } else {
+            inlinePositionRef.current = null;
+            inlineAnchorNode.style.display = "none";
+            onInlineMenuAnchorRef.current?.(null);
+          }
           onSelectionChangeRef.current?.(null);
           return;
         }
         const start = selection.getStartPosition();
         const end = selection.getEndPosition();
+        inlinePositionRef.current = {
+          lineNumber: start.lineNumber,
+          column: start.column,
+        };
+        inlineAnchorNode.style.display = "";
+        editor.layoutContentWidget(inlineWidget);
         onSelectionChangeRef.current?.({
           startLine: start.lineNumber,
           endLine: end.lineNumber,
         });
+        onInlineMenuAnchorRef.current?.(inlineAnchorNode);
       });
       onReady?.();
 
       return () => {
         el.removeEventListener("contextmenu", onContextMenuEvent);
+        onInlineMenuAnchorRef.current?.(null);
+        ghostHintRef.current?.clear();
+        ghostHintRef.current = null;
+        editor.removeContentWidget(inlineWidget);
+        inlineWidgetRef.current = null;
+        setMonacoBindingTarget(null);
         editor.dispose();
         for (const m of modelsRef.current.values()) m.dispose();
         modelsRef.current.clear();
@@ -178,9 +324,22 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
         );
         modelsRef.current.set(path, model);
       }
-      editor.setModel(model);
+      suppressCursorRef.current++;
+      try {
+        editor.setModel(model);
+      } finally {
+        suppressCursorRef.current--;
+      }
+      setMonacoBindingTarget({ editor, model });
+      // Monaco auto-clears an editor-owned collection on setModel; reset our
+      // bookkeeping and re-apply against the new model's empty-line state.
+      ghostHintRef.current?.clear();
+      updateGhostHint();
       const saved = viewStatesRef.current.get(path);
       if (saved) editor.restoreViewState(saved);
+      // The widget survives the model swap; its anchor must be laid out again
+      // against the new model or it can linger at the previous file's cursor.
+      if (inlineWidgetRef.current) editor.layoutContentWidget(inlineWidgetRef.current);
       editor.focus();
     }, [path]);
 
@@ -190,6 +349,34 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
     useEffect(() => {
       editorRef.current?.updateOptions({ readOnly });
     }, [readOnly]);
+
+    // Ctrl+K can open the menu without a fresh cursor event. Anchor the
+    // already-registered widget at the current caret in that case too.
+    useEffect(() => {
+      if (!inlineMenuOpen) return;
+      // A live selection already anchored the widget at its start; opening the
+      // menu must not jump it to the caret.
+      if (inlinePositionRef.current) return;
+      const editor = editorRef.current;
+      const widget = inlineWidgetRef.current;
+      if (!editor || !widget) return;
+      const node = widget.getDomNode();
+      const position = lastCursorPositionRef.current ?? editor.getPosition();
+      if (!position) return;
+      inlinePositionRef.current = {
+        lineNumber: position.lineNumber,
+        column: position.column,
+      };
+      node.style.display = "";
+      editor.layoutContentWidget(widget);
+      onInlineMenuAnchorRef.current?.(node);
+    }, [inlineMenuOpen]);
+
+    // The shell toggles the hint (AI availability / preview) without a caret
+    // event, so re-evaluate it when the flag changes.
+    useEffect(() => {
+      updateGhostHint();
+    }, [showEmptyLineHint, updateGhostHint]);
 
     // Apply preference changes without re-creating the editor.
     useEffect(() => {
@@ -288,6 +475,23 @@ export const MonacoEditor = forwardRef<MonacoEditorHandle, MonacoEditorProps>(
             endLineNumber: endLine,
             endColumn: 1,
           });
+        },
+        revealRanges: (ranges) => {
+          const editor = editorRef.current;
+          if (!editor || ranges.length === 0) return;
+          editor.revealLineInCenter(ranges[0]!.startLine);
+          editor.setSelections(
+            ranges.map(({ startLine, endLine }) => ({
+              startLineNumber: startLine,
+              startColumn: 1,
+              endLineNumber: endLine,
+              endColumn: 1,
+              selectionStartLineNumber: startLine,
+              selectionStartColumn: 1,
+              positionLineNumber: endLine,
+              positionColumn: 1,
+            })),
+          );
         },
         getEditor: () => editorRef.current,
       }),

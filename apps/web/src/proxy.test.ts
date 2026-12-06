@@ -11,6 +11,11 @@ describe("proxy public paths", () => {
     }
   });
 
+  it("serves /signup without a session so the page can show its closed state", () => {
+    const response = proxy(new NextRequest("http://localhost/signup"));
+    expect(response.headers.get("location")).toBeNull();
+  });
+
   it("still redirects unauthenticated app pages", () => {
     const response = proxy(new NextRequest("http://localhost/u/abc"));
     expect(response.status).toBe(307);

@@ -7,6 +7,10 @@ import { LATEX_LANGUAGE, LATEX_CONFIGURATION } from "./latex";
 import { BIBTEX_LANGUAGE } from "./bibtex";
 import { CSV_LANGUAGE } from "./csv";
 import { registerFolding } from "../folding";
+import {
+  getProjectDocuments,
+  registerLatexCompletions,
+} from "../latex-completions";
 
 export type EditorLanguage = "latex" | "bibtex" | "csv" | "plaintext";
 
@@ -37,4 +41,5 @@ export function registerLanguages(m: typeof monaco): void {
   m.languages.setMonarchTokensProvider("csv", CSV_LANGUAGE);
 
   registerFolding(m);
+  registerLatexCompletions(m, getProjectDocuments);
 }

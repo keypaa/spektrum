@@ -12,6 +12,8 @@ export interface TabStripProps {
   onClose(path: string): void;
   onOpenChat(): void;
   onRecompile(): void;
+  /** False for read-only principals: the control is hidden, not just inert. */
+  canRecompile?: boolean;
   tools: ReactNode;
   /** Transient autosave status (spec D29); rendered when set. */
   status?: ReactNode;
@@ -24,6 +26,7 @@ export function TabStrip({
   onClose,
   onOpenChat,
   onRecompile,
+  canRecompile = true,
   tools,
   status,
 }: TabStripProps): ReactElement {
@@ -41,14 +44,16 @@ export function TabStrip({
       >
         <IconChat size={16} />
       </button>
-      <button
-        type="button"
-        aria-label="Recompile"
-        onClick={onRecompile}
-        className="flex h-8 w-8 flex-none items-center justify-center rounded-md text-text-editor-secondary hover:bg-[color:var(--nav-bg-hover-strong)] hover:text-text-editor-primary"
-      >
-        <IconRefresh size={16} />
-      </button>
+      {canRecompile ? (
+        <button
+          type="button"
+          aria-label="Recompile"
+          onClick={onRecompile}
+          className="flex h-8 w-8 flex-none items-center justify-center rounded-md text-text-editor-secondary hover:bg-[color:var(--nav-bg-hover-strong)] hover:text-text-editor-primary"
+        >
+          <IconRefresh size={16} />
+        </button>
+      ) : null}
       <div
         role="tablist"
         className="flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"

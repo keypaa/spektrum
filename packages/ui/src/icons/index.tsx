@@ -310,6 +310,18 @@ export function IconUser({ size, className, ...rest }: IconProps) {
     </svg>
   );
 }
+
+/** Person with a plus — the editor's circular Invite control. */
+export function IconUserPlus({ size, className, ...rest }: IconProps) {
+  return (
+    <svg {...base({ size, className, ...rest })}>
+      <circle cx="6" cy="5.5" r="2.5" />
+      <path d="M1.5 13.5c0-2.2 2-3.7 4.5-3.7.9 0 1.7.2 2.4.5" />
+      <path d="M11.5 8v6M8.5 11h6" />
+    </svg>
+  );
+}
+
 export function IconChevronLeft({ size, className, ...rest }: IconProps) {
   return (
     <svg {...base({ size, className, ...rest })}>
@@ -566,6 +578,16 @@ export function IconArrowRight({ size, className, ...rest }: IconProps) {
   return (
     <svg {...base({ size, className, ...rest })}>
       <path d="M3 8h10M9.5 4.5 13 8l-3.5 3.5" />
+    </svg>
+  );
+}
+
+/** Proofread action — an open eye with a centred pupil. */
+export function IconEye({ size, className, ...rest }: IconProps) {
+  return (
+    <svg {...base({ size, className, ...rest })}>
+      <ellipse cx="8" cy="8" rx="6" ry="3.5" />
+      <circle cx="8" cy="8" r="1.5" />
     </svg>
   );
 }

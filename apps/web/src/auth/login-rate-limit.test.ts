@@ -20,6 +20,20 @@ function signInRequest() {
   });
 }
 
+it("throttles public signup endpoints at the pinned 3 per 15 minutes budget", () => {
+  // BUDGETS.signup = 3 / 15 min; Better Auth expresses the window in seconds.
+  // Social sign-in uses the same budget so public Google sign-ups cannot
+  // bypass the /sign-up/email throttle.
+  expect(auth.options.rateLimit?.customRules?.["/sign-in/social"]).toEqual({
+    window: 900,
+    max: 3,
+  });
+  expect(auth.options.rateLimit?.customRules?.["/sign-up/email"]).toEqual({
+    window: 900,
+    max: 3,
+  });
+});
+
 it("locks out after 5 sign-in attempts: 401 x5 then 429 with Retry-After", async () => {
   for (let i = 0; i < 5; i++) {
     const res = await auth.handler(signInRequest());

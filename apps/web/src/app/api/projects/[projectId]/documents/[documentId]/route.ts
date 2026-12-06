@@ -1,6 +1,11 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireUser } from "@/auth/session";
+import {
+  requireProjectAccess,
+  requireProjectSharingAccess,
+  resolvePrincipal,
+} from "@/lib/access";
 import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { errorResponse } from "@/auth/route-errors";
@@ -12,7 +17,7 @@ import {
   ProjectNotFoundError,
   StaleDocumentError,
   deleteDocument,
-  getDocumentById,
+  getDocumentByIdForProject,
   listRevisionDocuments,
   saveDocument,
 } from "@/lib/documents";
@@ -36,15 +41,16 @@ function isUuid(value: string): boolean {
 
 export async function PATCH(req: NextRequest, ctx: Ctx) {
   try {
-    const user = await requireUser();
     assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId, documentId } = await ctx.params;
     if (!isUuid(projectId) || !isUuid(documentId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "editor");
     const body = saveSchema.parse(await req.json());
     const result = await saveDocument(
-      user.id,
+      access.project.ownerId,
       projectId,
       documentId,
       body.content,
@@ -80,19 +86,23 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   }
 }
 
-export async function DELETE(_req: NextRequest, ctx: Ctx) {
+export async function DELETE(req: NextRequest, ctx: Ctx) {
   try {
-    const user = await requireUser();
-    assertSameOrigin(_req, loadWebEnv().authUrl);
+    assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId, documentId } = await ctx.params;
     if (!isUuid(projectId) || !isUuid(documentId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    const existing = await getDocumentById(user.id, projectId, documentId);
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "editor");
+    // File deletion stays owner/member-only: a viewer or a link holder never
+    // gets here even when the link resolves to an editor role.
+    await requireProjectSharingAccess(principal, projectId);
+    const existing = await getDocumentByIdForProject(projectId, documentId);
     if (!existing) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
-    await deleteDocument(user.id, projectId, documentId);
+    await deleteDocument(access.project.ownerId, projectId, documentId);
     return new NextResponse(null, { status: 204 });
   } catch (e) {
     if (e instanceof ProjectNotFoundError) {

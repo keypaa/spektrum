@@ -1,5 +1,6 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import { requireUser } from "@/auth/session";
+import { requireProjectAccess, resolvePrincipal } from "@/lib/access";
 import { errorResponse } from "@/auth/route-errors";
 import { listSnapshots } from "@spektrum/db/snapshots";
 
@@ -10,13 +11,14 @@ export async function GET(
   ctx: { params: Promise<{ projectId: string }> },
 ) {
   try {
-    const user = await requireUser();
     const { projectId } = await ctx.params;
     if (!UUID_RE.test(projectId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "viewer");
     return NextResponse.json({
-      snapshots: await listSnapshots(user.id, projectId),
+      snapshots: await listSnapshots(access.project.ownerId, projectId),
     });
   } catch (e) {
     return errorResponse(e);

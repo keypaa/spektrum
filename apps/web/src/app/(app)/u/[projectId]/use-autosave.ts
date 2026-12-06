@@ -37,6 +37,9 @@ export interface AutosaveOptions {
   onSaved(result: SaveResult): void;
   onConflict(current: DocumentRecord): void;
   onError(): void;
+  /** False on a Yjs room: the collab hook owns persistence, so neither the
+   *  debounce nor the blur/unload listeners may issue a legacy PATCH. */
+  enabled?: boolean;
 }
 
 /** A save is bound to the document it was scheduled for, and to the baseline
@@ -80,6 +83,8 @@ export function useAutosave(options: AutosaveOptions): AutosaveHandle {
 
   const send = useCallback(async (target: SaveTarget, keepalive = false): Promise<void> => {
     const o = optionsRef.current;
+    // A Yjs room disables the whole legacy path, including unload flushes.
+    if (o.enabled === false) return;
     // A binary preview has no text document to save. This also protects the
     // pagehide/visibility paths, which fire outside the editor's control.
     if (!target.documentId) return;
@@ -169,6 +174,10 @@ export function useAutosave(options: AutosaveOptions): AutosaveHandle {
       clearTimeout(timer.current);
       timer.current = null;
     }
+    // Nothing edited since the last save: re-sending the current content would
+    // only bump the document's updatedAt on the server and invalidate the
+    // baseline every other tab holds for it.
+    if (!dirty.current) return;
     const target = timerTarget.current ?? currentTarget();
     timerTarget.current = null;
     await runChain(target);
@@ -181,9 +190,16 @@ export function useAutosave(options: AutosaveOptions): AutosaveHandle {
     // fetch completes. Chromium drops the *body* of a keepalive request issued
     // during unload teardown, so this — not pagehide — is the reliable save.
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") void runChain(currentTarget(), true);
+      if (document.visibilityState === "hidden" && dirty.current) {
+        void runChain(currentTarget(), true);
+      }
     };
-    const onPageHide = () => void runChain(currentTarget(), true);
+    // Save only what was actually edited: an unconditional unload save of an
+    // untouched document bumps its updatedAt behind the back of the RSC
+    // payload other tabs hold, so their next save is a spurious 409.
+    const onPageHide = () => {
+      if (dirty.current) void runChain(currentTarget(), true);
+    };
     window.addEventListener("blur", onBlur);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onPageHide);

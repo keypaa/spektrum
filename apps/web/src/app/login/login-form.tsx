@@ -1,29 +1,49 @@
 "use client";
 
 import { Suspense, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { authClient } from "@/auth/client";
 
 export default function LoginForm({
+  publicSignupEnabled,
   googleEnabled,
   githubEnabled,
+  inviteValid = false,
+  signupHref = "/signup",
 }: {
+  publicSignupEnabled: boolean;
   googleEnabled: boolean;
   githubEnabled: boolean;
+  /** A valid pending project invite shows the Create-account link too. */
+  inviteValid?: boolean;
+  signupHref?: string;
 }) {
   return (
     <Suspense>
-      <LoginCard googleEnabled={googleEnabled} githubEnabled={githubEnabled} />
+      <LoginCard
+        publicSignupEnabled={publicSignupEnabled}
+        googleEnabled={googleEnabled}
+        githubEnabled={githubEnabled}
+        inviteValid={inviteValid}
+        signupHref={signupHref}
+      />
     </Suspense>
   );
 }
 
 function LoginCard({
+  publicSignupEnabled,
   googleEnabled,
   githubEnabled,
+  inviteValid,
+  signupHref,
 }: {
+  publicSignupEnabled: boolean;
   googleEnabled: boolean;
   githubEnabled: boolean;
+  inviteValid: boolean;
+  signupHref: string;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -171,6 +191,17 @@ function LoginCard({
             Sign in
           </button>
         </form>
+        {(publicSignupEnabled || inviteValid) && (
+          <p
+            className="mt-6 text-center text-sm"
+            style={{ color: "var(--fg-secondary)" }}
+          >
+            Don&apos;t have an account?{" "}
+            <Link href={signupHref} className="underline">
+              Create account
+            </Link>
+          </p>
+        )}
       </div>
     </main>
   );

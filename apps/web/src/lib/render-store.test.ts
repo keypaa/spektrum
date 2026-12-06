@@ -17,9 +17,14 @@ vi.mock("@spektrum/storage", () => ({
   })),
 }));
 
-const { getLatestRender, getRender, getRenderLog } = await import(
-  "./render-store"
-);
+const {
+  getLatestRender,
+  getLatestRenderForProject,
+  getRender,
+  getRenderForProject,
+  getRenderLog,
+  getRenderLogForProject,
+} = await import("./render-store");
 
 const CONTENT = "\\documentclass{article}\\begin{document}Hello\\end{document}\n";
 const HASH = revisionHash([{ path: "main.tex", content: CONTENT, blobKey: null }]);
@@ -158,5 +163,28 @@ describe("render store", () => {
     const latest = await getLatestRender(owner, projectId);
     expect(latest?.render.isCurrent).toBe(true);
     expect(latest?.render.status).toBe("ok");
+  });
+});
+
+describe("principal-aware render reads", () => {
+  it("reads renders without an owner id", async () => {
+    const owner = await makeOwner(`scoped-${crypto.randomUUID()}@test.local`);
+    const projectId = await makeProject(owner);
+    await db.insert(documents).values({
+      projectId, path: "main.tex", kind: "tex", content: CONTENT,
+    });
+    await db.insert(pdfRenders).values({
+      projectId, revisionHash: HASH, status: "ok",
+      pdfKey: `pdf/${projectId}/${HASH}.pdf`,
+      synctexKey: `pdf/${projectId}/${HASH}.synctex`,
+      mainFile: "main.tex", log: "compiled",
+    });
+
+    expect(await getRenderForProject(projectId, HASH)).toEqual({
+      pdfKey: `pdf/${projectId}/${HASH}.pdf`,
+      synctexKey: `pdf/${projectId}/${HASH}.synctex`,
+    });
+    expect((await getLatestRenderForProject(projectId))?.render.revision).toBe(HASH);
+    expect(await getRenderLogForProject(projectId, HASH)).toBe("compiled");
   });
 });

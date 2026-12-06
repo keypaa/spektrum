@@ -30,6 +30,7 @@ const STROKED = [
   "IconMail",
   "IconLogOut",
   "IconUser",
+  "IconUserPlus",
   "IconChevronLeft",
   "IconFolder",
   "IconFolderPlus",
@@ -59,6 +60,7 @@ const STROKED = [
   "IconUndo",
   "IconRedo",
   "IconArrowRight",
+  "IconEye",
 ] as const;
 
 describe("icon registry", () => {
@@ -88,6 +90,13 @@ describe("icon registry", () => {
       expect(html, name).toContain('stroke-linecap="round"');
       expect(html, name).toContain('stroke-linejoin="round"');
     }
+  });
+
+  it("IconEye renders an eye with a centred pupil", () => {
+    const html = renderToStaticMarkup(<icons.IconEye />);
+    expect(html).toContain("<svg");
+    expect(html).toMatch(/<ellipse/);
+    expect(html).toMatch(/<circle cx="8" cy="8"/);
   });
 
   it("IconBrand is a solid fill-only mark (no stroke)", () => {

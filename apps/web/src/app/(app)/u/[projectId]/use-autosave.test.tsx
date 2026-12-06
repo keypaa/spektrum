@@ -170,6 +170,26 @@ describe("useAutosave", () => {
     expect(fetchMock.mock.calls).toHaveLength(2);
   });
 
+  it("does not save an untouched document on blur, pagehide or visibilitychange", async () => {
+    const fetchMock = patchOk();
+    vi.stubGlobal("fetch", fetchMock);
+    // No schedule(): nothing was edited since the last save, so there is no
+    // pending write. Re-sending the current content would only bump the
+    // server's updatedAt and invalidate every other tab's baseline.
+    await act(async () => {
+      window.dispatchEvent(new Event("blur"));
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("visibilitychange to hidden flushes", async () => {
     const fetchMock = patchOk();
     vi.stubGlobal("fetch", fetchMock);

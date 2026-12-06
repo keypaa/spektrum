@@ -170,3 +170,11 @@
   );
   transform: scaleX(var(--scale-x, 1)) rotate(var(--rotate, 0));
 }
+
+/* Prism-style grey hint injected on empty editor lines by Monaco. Injected
+   text lives in the editor's view layer, so this must be a global rule. */
+.spektrum-ghost-hint {
+  color: var(--text-editor-tertiary);
+  /* Placeholder, not typed text: dim it so it reads as a hint. */
+  opacity: 0.5;
+}

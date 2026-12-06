@@ -1,6 +1,11 @@
+import { headers } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { requireUser } from "@/auth/session";
+import {
+  requireProjectAccess,
+  requireProjectSharingAccess,
+  resolvePrincipal,
+} from "@/lib/access";
 import { assertSameOrigin } from "@spektrum/shared/http/guard";
 import { loadWebEnv } from "@spektrum/shared/env";
 import { errorResponse } from "@/auth/route-errors";
@@ -9,7 +14,7 @@ import {
   DuplicatePathError,
   ProjectNotFoundError,
   createDocument,
-  getDocumentByPath,
+  getDocumentByPathForProject,
 } from "@/lib/documents";
 
 // GET  /api/projects/:projectId/documents?path=... -> { document } (404 if absent)
@@ -29,11 +34,12 @@ export async function GET(
   ctx: { params: Promise<{ projectId: string }> },
 ) {
   try {
-    const user = await requireUser();
     const { projectId } = await ctx.params;
     if (!isUuid(projectId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
+    const principal = await resolvePrincipal(await headers());
+    await requireProjectAccess(principal, projectId, "viewer");
     const path = new URL(req.url).searchParams.get("path");
     if (!path) {
       return NextResponse.json(
@@ -41,7 +47,7 @@ export async function GET(
         { status: 400 },
       );
     }
-    const document = await getDocumentByPath(user.id, projectId, path);
+    const document = await getDocumentByPathForProject(projectId, path);
     if (!document) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
@@ -65,14 +71,18 @@ export async function POST(
   ctx: { params: Promise<{ projectId: string }> },
 ) {
   try {
-    const user = await requireUser();
     assertSameOrigin(req, loadWebEnv().authUrl);
     const { projectId } = await ctx.params;
     if (!isUuid(projectId)) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
+    const principal = await resolvePrincipal(await headers());
+    const access = await requireProjectAccess(principal, projectId, "editor");
+    // A link cookie never grants file management: only the owner or a
+    // registered member with an editor role may create files.
+    await requireProjectSharingAccess(principal, projectId);
     const body = createSchema.parse(await req.json());
-    const document = await createDocument(user.id, projectId, body.path);
+    const document = await createDocument(access.project.ownerId, projectId, body.path);
     return NextResponse.json({ document }, { status: 201 });
   } catch (e) {
     if (e instanceof ProjectNotFoundError) {
