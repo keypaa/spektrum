@@ -279,6 +279,27 @@ export function EditorClient({
   loadedPathRef.current = loadedPath;
   const docsRef = useRef(docs);
   docsRef.current = docs;
+  // The latest server version known per document. A baseline is a fact about
+  // ONE document: keeping a single slot let a save scheduled right after a tab
+  // switch carry the previous tab's baseline (a spurious 409, and then the
+  // conflict handler wrote the server copy into the wrong buffer).
+  const activeDocIdRef = useRef<string | null>(initialDocument?.id ?? null);
+  const baselinesRef = useRef(
+    new Map(documents.map((d) => [d.id, d.updatedAt] as const)),
+  );
+  const rememberBaseline = useCallback(
+    (documentId: string | null | undefined, updatedAt: string) => {
+      if (!documentId) return;
+      baselinesRef.current.set(documentId, updatedAt);
+      if (documentId === activeDocIdRef.current) {
+        // Update the ref synchronously too: a conflict handler reschedules a
+        // save in the same tick, before React re-renders.
+        baselineRef.current = updatedAt;
+        setBaseline(updatedAt);
+      }
+    },
+    [],
+  );
   const [newFileOpen, setNewFileOpen] = useState(false);
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -370,6 +391,7 @@ export function EditorClient({
       : null;
   const activePathRef = useRef(activePath);
   activePathRef.current = activePath;
+  activeDocIdRef.current = activeDoc?.id ?? null;
 
   // Completions read the current project's labels/macros from a stable
   // module-level source (the Monaco provider outlives individual mounts).
@@ -400,9 +422,9 @@ export function EditorClient({
     if (initialDocument.id !== loadedId) {
       setLoadedId(initialDocument.id);
       setBuffer(initialDocument.content ?? "");
-      setBaseline(initialDocument.updatedAt);
+      rememberBaseline(initialDocument.id, initialDocument.updatedAt);
     }
-  }, [initialDocument, loadedId]);
+  }, [initialDocument, loadedId, rememberBaseline]);
 
   // Load the content of the active document. The RSC only ships the initial
   // document; switching tabs fetches the rest (spec §11.0: the DB is the
@@ -429,7 +451,7 @@ export function EditorClient({
         const editedSince = (editorRef.current?.getValue() ?? "") !== valueAtStart;
         if (!editedSince) {
           setBuffer(doc.content ?? "");
-          setBaseline(doc.updatedAt);
+          rememberBaseline(doc.id, doc.updatedAt);
           setLoadedId(doc.id);
           setLoadedPath(activePath);
           // The Monaco model swap already created the (empty) model for this
@@ -439,7 +461,7 @@ export function EditorClient({
         } else {
           // The user typed while the fetch was in flight; the baseline still
           // advances so the next save targets the right revision.
-          setBaseline(doc.updatedAt);
+          rememberBaseline(doc.id, doc.updatedAt);
           setLoadedId(doc.id);
           setLoadedPath(activePath);
         }
@@ -465,22 +487,32 @@ export function EditorClient({
     // The editor is the source of truth for the live buffer; React state lags
     // a render behind it, and an unload-flush cannot afford that lag.
     getValue: () => editorRef.current?.getValue() ?? bufferRef.current,
-    getBaseline: () => baselineRef.current,
+    getBaseline: () => {
+      const id = activeDocIdRef.current;
+      return id ? (baselinesRef.current.get(id) ?? "") : "";
+    },
     onSaved: (result: SaveResult) => {
-      setBaseline(result.updatedAt);
+      rememberBaseline(result.documentId, result.updatedAt);
       setSaveNote(null);
       setDirty(false);
       if (preferences.realtimeCompilation) void compile();
     },
     onConflict: (current) => {
+      // The conflict response can arrive after the user switched tabs. It is
+      // about ONE document: applying it to whichever editor is active now
+      // would wipe an unrelated buffer (observed: notes.tex's conflict
+      // emptied main.tex, and the empty model was then saved over it).
+      if (current.id !== activeDocIdRef.current) return;
       // §11.0: last write wins per document, but the losing tab reloads the
       // document (and keeps the cursor).
       const position = editorRef.current?.getPosition();
+      rememberBaseline(current.id, current.updatedAt);
       setBuffer(current.content ?? "");
-      setBaseline(current.updatedAt);
       setDirty(false);
       if (editorRef.current) {
-        editorRef.current.setValue(current.content ?? "");
+        // loadValue, not setValue: the reload comes from the server and must
+        // not schedule another save with a not-yet-rendered baseline.
+        editorRef.current.loadValue(current.content ?? "");
         if (position) editorRef.current.setPosition(position);
       }
     },
@@ -942,7 +974,7 @@ export function EditorClient({
     void getDocumentRequest(project.id, activePath ?? "")
       .then((doc) => {
         setBuffer(doc.content ?? "");
-        setBaseline(doc.updatedAt);
+        rememberBaseline(doc.id, doc.updatedAt);
         editorRef.current?.loadValue(doc.content ?? "");
       })
       .catch(() => undefined);
@@ -1154,6 +1186,7 @@ export function EditorClient({
         assertCreateTargetFree();
         const doc = await createDocumentRequest(project.id, path);
         createdInContextId = doc.id;
+        rememberBaseline(doc.id, doc.updatedAt);
         setDocs((prev) =>
           [...prev.filter((d) => d.path !== doc.path), doc].sort(byPath),
         );
@@ -1176,7 +1209,7 @@ export function EditorClient({
         // opens the new file, which loads it from the server).
         if (path !== activePathRef.current) return;
         setBuffer(content);
-        setBaseline(updatedAt);
+        rememberBaseline(activeDocIdRef.current, updatedAt);
         setDirty(false);
         setLoadedPath(path);
         setSaveNote(null);
@@ -1458,6 +1491,7 @@ export function EditorClient({
 
   const createFile = async (path: string) => {
     const doc = await createDocumentRequest(project.id, path);
+    rememberBaseline(doc.id, doc.updatedAt);
     setDocs((prev) => [...prev.filter((d) => d.path !== doc.path), doc].sort(byPath));
     dispatch({ type: "open", path: doc.path });
     afterMutation();

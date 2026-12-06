@@ -28,6 +28,8 @@ const state = vi.hoisted(() => ({
   focus: vi.fn(),
   composerProps: null as Record<string, unknown> | null,
   flush: vi.fn(async () => undefined),
+  autosaveOptions: null as Record<string, unknown> | null,
+  loadValue: vi.fn(),
   acceptResult: null as unknown,
   /** Stand-in for the Monaco content widget's DOM node used by the menu. */
   inlineAnchor: null as HTMLDivElement | null,
@@ -90,7 +92,8 @@ vi.mock("next/dynamic", () => ({
         revealRanges: state.revealRanges,
         focus: state.focus,
         getValue: () => String(state.monacoProps?.value ?? ""),
-        loadValue: vi.fn(),
+        getPosition: () => null,
+        loadValue: state.loadValue,
         applyHunks: vi.fn(),
       }));
       return <div data-testid="monaco-editor" />;
@@ -137,11 +140,14 @@ vi.mock("./composer/diff-widget", () => ({
 }));
 
 vi.mock("./use-autosave", () => ({
-  useAutosave: () => ({
-    schedule: vi.fn(),
-    flush: state.flush,
-    isDirty: () => false,
-  }),
+  useAutosave: (options: Record<string, unknown>) => {
+    state.autosaveOptions = options;
+    return {
+      schedule: vi.fn(),
+      flush: state.flush,
+      isDirty: () => false,
+    };
+  },
 }));
 
 vi.mock("@/lib/synctex-client", () => ({
@@ -149,6 +155,7 @@ vi.mock("@/lib/synctex-client", () => ({
 }));
 
 import { EditorClient } from "./editor-client";
+import { tabsStorageKey } from "./tabs/tabs";
 import type { DocumentRecord } from "@/lib/documents";
 import {
   EDIT_SELECTION_PROMPT,
@@ -169,6 +176,8 @@ beforeEach(() => {
   chat.send.mockClear();
   chat.reset.mockClear();
   state.acceptResult = null;
+  state.autosaveOptions = null;
+  state.loadValue.mockClear();
   fetchStub = vi.fn(async () => new Response("{}", { status: 200 }));
   vi.stubGlobal("fetch", fetchStub);
 });
@@ -572,6 +581,71 @@ describe("EditorClient", () => {
     expect(screen.getByTestId("pdf-pane")).toBeTruthy();
   });
 });
+describe("EditorClient document switching", () => {
+  const NOTES: DocumentRecord = {
+    id: "d2",
+    path: "notes.tex",
+    kind: "tex",
+    updatedAt: "2026-11-12T11:00:00.000Z",
+    content: "",
+  };
+
+  it("uses the new tab's baseline as soon as it is active, before its content loads", async () => {
+    // The GET for notes.tex stays in flight: the assertion must hold on the
+    // tab switch alone, not on the load resolving.
+    let releaseNotes: (response: Response) => void = () => {};
+    fetchStub.mockImplementation(async (input: unknown) => {
+      if (String(input).includes("path=notes.tex")) {
+        return new Promise<Response>((resolve) => {
+          releaseNotes = resolve;
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    localStorage.setItem(
+      tabsStorageKey("p1"),
+      JSON.stringify({ open: ["main.tex", "notes.tex"], active: "main.tex" }),
+    );
+    renderShell({ documents: [...DOCS, NOTES], initialDocument: DOC });
+    await userEvent.click(await screen.findByTestId("tab-notes.tex"));
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("tab-notes.tex").getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
+    const getBaseline = state.autosaveOptions?.getBaseline as () => string;
+    // Before the fix a single baseline slot still held main.tex's updatedAt
+    // here, so the first save of notes.tex was a guaranteed 409.
+    expect(getBaseline()).toBe(NOTES.updatedAt);
+    await act(async () => {
+      releaseNotes(
+        new Response(JSON.stringify({ document: NOTES }), { status: 200 }),
+      );
+      await Promise.resolve();
+    });
+  });
+
+  it("ignores a conflict for a document that is no longer active", () => {
+    renderShell();
+    const onConflict = state.autosaveOptions?.onConflict as (
+      doc: DocumentRecord,
+    ) => void;
+    // The active document is main.tex; a late 409 for notes.tex must not
+    // reload its server copy into main's model.
+    act(() => onConflict({ ...NOTES, content: "server notes" }));
+    expect(state.loadValue).not.toHaveBeenCalled();
+    // The active document's own conflict still reloads it.
+    act(() =>
+      onConflict({
+        ...DOC,
+        content: "server main",
+        updatedAt: "2026-11-12T12:00:00.000Z",
+      }),
+    );
+    expect(state.loadValue).toHaveBeenCalledWith("server main");
+  });
+});
+
 describe("EditorClient inline AI wiring", () => {
   const comment = {
     id: "c1",
